@@ -372,7 +372,7 @@ class BybitPublicClient:
             candles, page_start_times = self._parse_kline_page(
                 payload, normalized_symbol
             )
-            logger.info(
+            logger.debug(
                 "Bybit kline page=%s symbol=%s start_ms=%s end_ms=%s rows=%s",
                 page_number,
                 normalized_symbol,

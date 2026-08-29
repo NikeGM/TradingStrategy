@@ -1,309 +1,317 @@
-# Задание для разработческого чата: шаг 0.3
+# Задание для разработческого чата: Этап 1
 
 ## Цель
 
-Реализовать только шаг `0.3 — сохранение, валидация и CLI` из `plan.md`.
+Полностью реализовать `Этап 1 — минимальный breakout-сканер и event study` из `plan.md`.
 
-Нужно соединить уже готовые Bybit/domain и PostgreSQL слои: последовательно синхронизировать static universe, идемпотентно сохранять закрытые `4H` свечи, выполнять инкрементальную дозагрузку и проверять качество сохранённого набора отдельной CLI-командой.
+Нужно проверить одну заранее зафиксированную гипотезу `breakout` на уже сохранённых закрытых `4H` свечах: получить воспроизводимые Long/Short-сигналы без look-ahead, объяснимые причины отказа, структурный SL, теоретический размер позиции и event study по будущему пути цены. Результат этапа — исследовательский отчёт, позволяющий пользователю решить, переходить ли к симулятору сделки.
 
-После реализации выполнить реальную первоначальную синхронизацию 12 инструментов примерно за три года, повторный инкрементальный запуск и полную валидацию локальной БД.
-
-Setup, индикаторы, backtest и торговая логика по-прежнему не входят в работу.
-
-## Обязательный контекст
-
-Перед изменениями полностью прочитать:
-
-1. `AGENTS.md`;
-2. `docs/decisions.md`;
-3. `docs/architecture.md`;
-4. `plan.md`;
-5. этот файл;
-6. `summary.md`.
-
-Сначала проверить `git status` и сохранить существующие изменения. Не изменять отметки в `plan.md`. Не выполнять commit или push без отдельного указания пользователя.
+Этап 0 принят. Существующие Market Data, PostgreSQL schema, миграция, sync и validator нельзя переделывать без обнаруженного блокера. Инструкция относится ко всему Этапу 1; разработческий чат последовательно закрывает все пункты этапа, а не останавливается после отдельной внутренней части.
 
 ## Принятые границы
 
-- Использовать существующие PostgreSQL, SQLAlchemy models, Alembic migration, TOML config, domain dataclasses и `BybitPublicClient`.
-- Реализация остаётся синхронной и последовательной.
-- Database transaction охватывает сохранение одного symbol, но не сетевую загрузку.
-- Ошибка одного symbol не откатывает успешно сохранённые другие symbol.
-- Повтор одинаковых данных не создаёт дубликаты и не изменяет строки без необходимости.
-- Новая миграция и новые таблицы на этом шаге не нужны.
-- Все операции записи должны быть additive/upsert; нельзя удалять, truncate или пересоздавать рабочие данные.
-- Standard test suite не использует интернет.
+- Источник исследования — только локальная PostgreSQL и только данные, прошедшие существующий validator.
+- Setup — только `breakout`; Long и Short реализуются симметрично, но считаются и выводятся раздельно.
+- Реализуется ровно один baseline из `H-005`; grid search, оптимизация и сравнение вариантов запрещены.
+- Исследование read-only: новые таблицы и миграции не нужны, сигналы в PostgreSQL не сохраняются.
+- Сигнал формируется на закрытии свечи `t` только из данных с временем не позднее `t`.
+- Цена входа в event study — `close[t]`. Будущий путь начинается со свечи `t+1`.
+- Комиссии, funding, slippage, реальная цена исполнения, trailing, equity curve и конкуренция позиций относятся к Этапу 2 или позже.
+- Период с `2025-12-01T00:00:00Z` полностью закрыт как out-of-sample. Его performance нельзя рассчитывать или показывать в Этапе 1.
 
-## 1. Database engine и sessions
+## 1. Слои и зависимости
 
-Добавить минимальный infrastructure-модуль для создания SQLAlchemy engine и session factory из существующего `DatabaseSettings`.
+Сохранить простое разделение ответственности:
 
-Требования:
+1. read-only загрузчик упорядоченных свечей из PostgreSQL;
+2. чистые функции индикаторов, breakout, swing, фильтров, SL и sizing;
+3. чистый event study над принятыми сигналами;
+4. детерминированное формирование CSV/JSON-отчётов;
+5. тонкий CLI orchestration.
 
-- URL берётся только из `DATABASE_URL`;
-- engine/session не создаются при импорте модуля;
-- lifecycle engine контролируется вызывающим кодом;
-- session всегда закрывается;
-- commit/rollback происходит на явной границе transaction;
-- connection errors преобразуются в понятную application/CLI ошибку без печати пароля.
+Research-код не обращается к Bybit и не зависит от HTTP-клиента. Setup не должен содержать SQL, а repository/loader — правила стратегии. Расчёты для одного symbol не должны зависеть от порядка обхода остальных symbols.
 
-Не добавлять dependency-injection framework и глобальный mutable session.
+Риск, цены, SL, количество и notional не проводить через binary float. Использовать `Decimal` либо другое решение с эквивалентной детерминированностью и явно покрыть это тестами. Новую библиотеку добавлять только при явной пользе для этого этапа; framework для backtest/technical analysis сейчас не нужен.
 
-## 2. Repositories
+## 2. Версионируемая конфигурация baseline
 
-Реализовать repositories, которые принимают доменные `InstrumentInfo` и `MarketCandle`, но не JSON Bybit.
+Добавить в `config/strategy.toml` отдельную секцию исследования breakout и расширить строгий loader. Имена могут следовать существующему стилю проекта, но должны однозначно представлять такие значения:
 
-### Instrument repository
+```toml
+[research.breakout]
+breakout_lookback_bars = 20
+ema_fast_period = 50
+ema_slow_period = 200
+atr_period = 14
+swing_left_bars = 2
+swing_right_bars = 2
+swing_search_bars = 40
+atr_buffer = "0.25"
+min_stop_atr = "1.5"
+max_stop_atr = "3"
+max_overextension_atr = "2.5"
+expected_reward_lookback_bars = 540
+min_expected_reward_r = "1"
+event_horizon_bars = 84
+horizon_bars = [6, 18, 42, 84]
+oos_start_utc = "2025-12-01T00:00:00Z"
+```
 
-Идентичность:
+Quoted decimal parameters загружать как конечные положительные `Decimal`. Проверить целочисленные периоды, порядок `ema_fast < ema_slow`, `min_stop_atr < max_stop_atr`, строго возрастающие horizons и равенство максимального horizon значению `event_horizon_bars`. `oos_start_utc` должен быть timezone-aware UTC и лежать на `4H` grid. Не добавлять скрытые defaults, отличающиеся от версионируемого TOML.
 
-`(exchange='bybit', category='linear', symbol)`.
+Эти числа — гипотеза, а не оптимальные параметры. CLI Этапа 1 не принимает overrides отдельных параметров.
 
-Операции:
+## 3. Входные данные и out-of-sample
 
-- найти инструмент по identity;
-- получить его `id`;
-- upsert metadata из `InstrumentInfo`;
-- получить время последней свечи для symbol/timeframe.
+Перед исследованием запустить существующую read-only validation для выбранных symbols. При любой ошибке данных завершиться с exit code `1` до создания итоговых отчётов.
 
-Upsert:
+Загрузить свечи в порядке `(symbol, open_time)` и дополнительно защититься от:
 
-- insert нового инструмента;
-- при конфликте обновлять `base_asset`, `quote_asset`, `enabled=true` и `updated_at` только если значения действительно отличаются;
-- сохранять первоначальный `created_at`;
-- не отключать и не удалять инструменты, отсутствующие в текущем запуске.
+- отсутствующего configured instrument;
+- не-`4H` данных;
+- нестрогого порядка, дубликатов или gaps;
+- незакрытой свечи;
+- недостаточной истории для warm-up или разделения IS/OOS.
 
-### Candle repository
+Одна календарная граница `2025-12-01T00:00:00Z` применяется ко всем symbols:
 
-Идентичность:
+- `open_time < oos_start` — in-sample;
+- `open_time >= oos_start` — закрытый out-of-sample;
+- signal event включается в метрики, только если все `84` будущие свечи после `t` существуют, непрерывны и имеют `open_time < oos_start`;
+- OOS разрешено описывать только диапазоном и количеством строк. Нельзя формировать для него сигналы, MFE/MAE, barrier outcomes или horizon returns.
 
-`(instrument_id, timeframe, open_time)`.
+Если для symbol нет достаточного IS или OOS-фрагмента, это не исправляется изменением cutoff: команда должна дать безопасную диагностическую ошибку.
 
-Требования:
+## 4. Точные правила baseline
 
-- принимать только свечи одного symbol/timeframe за вызов;
-- сохранять батчами разумного размера, без insert по одной строке;
-- использовать PostgreSQL `INSERT ... ON CONFLICT`;
-- при конфликте обновлять OHLCV, turnover и `ingested_at` только если хотя бы одно нормализованное значение отличается;
-- сравнивать nullable turnover через корректную null-safe семантику;
-- одинаковый повторный батч не должен менять строки;
-- возвращать статистику как минимум `received`, `written`, `unchanged`;
-- не использовать PostgreSQL internal columns для определения insert/update;
-- не принимать незакрытые свечи как валидные только на доверии вызывающему коду: service обязан повторно проверить закрытость перед repository.
+### Индикаторы
 
-Отдельные `inserted` и `updated` counts не обязательны. `written` может объединять новые и действительно изменённые строки.
+- `TR[t] = max(high-low, abs(high-prev_close), abs(low-prev_close))`; для первой свечи используется `high-low`.
+- `ATR(14)` — Wilder ATR: первое значение после warm-up равно среднему первых `14` TR, далее применяется рекуррентная формула Wilder.
+- `EMA(p)` начинается с SMA первых `p` close, затем использует `alpha = 2 / (p + 1)`.
+- На свече `t` допустимы OHLC самой закрытой свечи `t`, но не данные более поздних свечей.
 
-## 3. Market Data sync service
+Warm-up строки без всех необходимых значений не являются сигналами и учитываются отдельным техническим счётчиком, а не как торговые отказы.
 
-Создать application service, не содержащий HTTP JSON parsing и SQL statements.
+### Breakout и trend filter
 
-Для каждого configured symbol последовательно:
+Long breakout на `t`:
 
-1. Получить и проверить `InstrumentInfo` через существующий Bybit client.
-2. Определить диапазон синхронизации.
-3. Получить закрытые свечи через `get_candles`.
-4. Проверить соответствие symbol/timeframe и закрытость относительно injected UTC clock.
-5. Открыть отдельную DB transaction.
-6. Upsert инструмента и свечей.
-7. Commit только этого symbol.
-8. Сформировать результат symbol: диапазон, fetched/received/written/unchanged, статус или безопасная ошибка.
+```text
+close[t] > max(high[t-20 : t])
+```
 
-Если symbol завершился ошибкой:
+Short breakout:
 
-- rollback его DB transaction;
-- продолжить остальные configured symbols;
-- общий результат запуска считается неуспешным;
-- частичный результат нельзя выдавать как полный успех.
+```text
+close[t] < min(low[t-20 : t])
+```
 
-### Диапазон первой загрузки
+Текущая свеча не входит в окно breakout.
 
-Если свечей для symbol/timeframe ещё нет:
+Trend filter для Long: `EMA50[t] > EMA200[t]` и `close[t] > EMA200[t]`. Для Short оба сравнения зеркальны. Breakout, не прошедший trend filter, сохраняется в отчёте отказов с кодом `TREND_FILTER`.
 
-- `end = injected UTC now`;
-- `start = end - 365 × history_years days`;
-- фактический `start = max(start, instrument.launch_time)`.
+Не вводить cooldown и не подавлять пересекающиеся сигналы: Этап 1 изучает setup events, а не портфель сделок. Этот факт явно указать в отчёте и README.
 
-### Инкрементальная загрузка
+### Подтверждённый swing и Stop Loss
 
-Если история существует:
+Swing low в индексе `j` подтверждён, если его `low` строго меньше low каждой из двух свечей слева и двух свечей справа. Swing high определяется зеркально строгим сравнением. На сигнале `t` допустим только swing с `j + swing_right_bars <= t`.
 
-- `start = latest stored open_time`, то есть overlap в одну последнюю свечу;
-- `end = injected UTC now`.
+В пределах последних `40` свечей найти самый поздний подтверждённый swing low для Long либо swing high для Short. Если его нет — `NO_CONFIRMED_SWING`.
 
-Не использовать отдельную checkpoint-таблицу. Не запускать загрузку при импорте модуля.
+При `entry = close[t]` и `atr = ATR14[t]`:
 
-### Защитные проверки service
+- Long: `stop = swing_low - 0.25 * atr`;
+- Short: `stop = swing_high + 0.25 * atr`;
+- `R = abs(entry - stop)`.
 
-Перед записью отклонить symbol, если:
+Stop обязан находиться с правильной стороны entry, а `R / atr` — включительно в диапазоне `[1.5, 3]`. Использовать стабильные причины `STOP_WRONG_SIDE`, `STOP_TOO_CLOSE`, `STOP_TOO_FAR`. Нулевой/non-finite ATR или `R` является явной ошибкой расчёта, а не сигналом.
 
-- Bybit вернул свечу другого symbol/timeframe;
-- timestamps не UTC или не возрастают после нормализации;
-- есть дубликаты open_time в result;
-- присутствует свеча, для которой `open_time + 4H > now`;
-- candle выходит за запрошенный `[start, end)`.
+### Overextension
 
-Существующие domain invariants OHLCV должны оставаться активными.
+Вычислить `abs(entry - EMA50[t]) / ATR14[t]`. Значение строго больше `2.5` отклоняет breakout с кодом `OVEREXTENDED`. Граничное значение `2.5` допускается.
 
-## 4. Validator сохранённых данных
+### Ожидаемый потенциал
 
-Создать независимый validator, читающий PostgreSQL и возвращающий структурированный отчёт, а не печатающий напрямую.
+Использовать простой proxy сильного исторического уровня, не выдавая его за доказанную модель:
 
-Для всего configured universe или одного выбранного symbol проверить:
+- Long: максимум high предыдущих `540` свечей, без свечи `t`;
+- Short: минимум low предыдущих `540` свечей, без свечи `t`.
 
-- instrument существует, enabled и имеет `exchange=bybit`, `category=linear`;
-- instrument metadata соответствует configured symbol и `USDT` quote;
-- существует хотя бы одна `4H` свеча;
-- нет строк другого timeframe в проверяемой выборке;
-- нет дубликатов identity;
-- open_time timezone-aware при чтении и лежит на UTC `4H` grid: часы `00/04/08/12/16/20`, минуты/секунды/microseconds равны нулю;
-- каждая свеча закрыта относительно injected UTC now;
-- OHLC положительны, high/low согласованы, volume/turnover неотрицательны;
-- последовательные open_time отличаются ровно на четыре часа;
-- данные отсортированы для анализа по возрастанию времени.
+Если Long entry уже строго выше исторического максимума либо Short entry строго ниже исторического минимума, считать, что известного противоположного уровня в окне нет, и пропустить veto с явным значением `OPEN_BEYOND_LOOKBACK`.
 
-Для каждого symbol отчёт должен содержать минимум:
+Иначе вычислить расстояние до уровня в единицах `R`. Требуется значение строго больше `1`; значение `<= 1` отклоняется с кодом `INSUFFICIENT_EXPECTED_ROOM`. Недостаток `540` предыдущих свечей относится к warm-up, а не заменяется укороченным окном.
 
-- row count;
-- min/max open_time;
-- количество gaps;
-- количество validation errors;
-- первые несколько безопасных примеров ошибок без бесконечного вывода.
+### Размер позиции
 
-DB constraints не заменяют validator: он должен явно обнаруживать проблему и возвращать общий invalid status. Validator ничего не исправляет и не удаляет.
+Для принятого события:
 
-## 5. CLI
+```text
+risk_usdt = capital_usdt * risk_per_trade = 25.3125
+quantity = risk_usdt / R
+notional_usdt = quantity * entry
+```
 
-Добавить один console entry point и поддержку запуска через `python -m trading_strategy`.
+Не округлять quantity по биржевому lot size, не выбирать плечо и не проверять margin/liquidation: этих metadata и правил ещё нет. Значения являются исследовательскими и должны быть явно названы theoretical/planned.
 
-Минимальные команды:
+Если к одному breakout применимы несколько отказов, сохранить все вычислимые reason codes в стабильном порядке. Отсутствие breakout не является торговым отказом на каждой обычной свече и не должно раздувать detailed report.
 
-### `market-data sync`
+## 5. Event study
 
-- по умолчанию обрабатывает весь configured universe;
-- optional `--symbol SYMBOL` обрабатывает один symbol, только если он присутствует в config;
-- optional `--config PATH` выбирает TOML;
-- показывает краткий итог по каждому symbol и общий итог;
-- exit `0`, только если все выбранные symbol успешны;
-- exit `1` при operational/data error;
-- не выводит traceback в обычном ожидаемом отказе;
-- не выводит DB password.
+Для принятого сигнала использовать следующие `84` закрытые `4H` свечи, начиная с `t+1`.
 
-### `market-data validate`
+Для Long:
 
-- по умолчанию проверяет весь configured universe;
-- поддерживает те же `--symbol` и `--config`;
-- печатает row count, min/max, gaps/errors по symbol;
-- exit `0`, только если все выбранные данные валидны;
-- exit `1` при invalid data или operational error.
+- `MFE_R = (max(future_high) - entry) / R`;
+- `MAE_R = (entry - min(future_low)) / R`.
 
-Argparse usage error может использовать стандартный exit `2`.
+Для Short формулы зеркальны. `MAE_R` выводится как неотрицательная величина adverse excursion; если весь путь был благоприятным, минимум ограничить нулём. Аналогично `MFE_R` не должен быть отрицательным.
 
-Не добавлять interactive prompts, scheduler, progress UI или web server.
+Определить отдельно:
 
-## 6. Наблюдаемость
+- что произошло первым между `+1R` и `-1R`;
+- что произошло первым между `+2R` и `-1R`.
 
-Использовать стандартный logging.
+Допустимые outcome: `TARGET_FIRST`, `STOP_FIRST`, `AMBIGUOUS`, `NEITHER`. Если обе границы впервые затронуты одной свечой, использовать `AMBIGUOUS`; не предполагать внутрисвечной путь по OHLC.
 
-- INFO: начало/конец symbol, диапазон, число fetched/written/unchanged.
-- WARNING/ERROR: безопасная причина отказа symbol.
-- Не логировать каждую свечу.
-- Не логировать `DATABASE_URL`, password, API response целиком.
-- Итог CLI должен оставаться читаемым при 12 инструментах.
+Для horizons `6/18/42/84` bars записать close-return в единицах `R`:
+
+```text
+direction * (close[t + horizon] - entry) / R
+```
+
+где `direction = +1` для Long и `-1` для Short. Комиссии, funding и slippage не вычитать. Не превращать эти события в сделки, не блокировать пересечения и не строить equity curve.
+
+## 6. Отчёты
+
+Добавить команду:
+
+```shell
+trading-strategy research breakout-study --output-dir artifacts/stage1
+```
+
+Поддержать существующие `--config` и опциональный `--symbol`. Без `--symbol` анализируется весь configured universe. Команда не обращается к сети.
+
+В output directory атомарно сформировать как минимум:
+
+- `long_events.csv` — принятые Long events и все индивидуальные метрики;
+- `short_events.csv` — принятые Short events;
+- `rejections.csv` — только breakout-кандидаты, отклонённые фильтрами, с direction и reason codes;
+- `summary.json` — отдельные агрегаты Long и Short, в целом и по symbol;
+- `manifest.json` — schema version, точный snapshot параметров, symbols, row counts/ranges IS и OOS, cutoff и предупреждение, что OOS performance sealed.
+
+Индивидуальная event-строка должна позволять независимо проверить signal time, entry, swing, stop, ATR, `R`, stop distance в ATR, overextension, expected-room proxy, theoretical quantity/notional, MFE/MAE, оба barrier outcome и четыре horizon returns.
+
+Для каждого направления aggregate report должен содержать минимум:
+
+- количество breakout candidates, accepted events и rejection counts по reason code;
+- counts/rates четырёх barrier outcomes для `1R` и `2R`;
+- медиану MFE_R и MAE_R;
+- для каждого horizon количество, mean, median и долю положительных R-return;
+- те же базовые counts по каждому symbol.
+
+CSV сортировать по `symbol, signal_time`; JSON формировать со стабильным порядком ключей. В файлы не включать wall-clock timestamp, абсолютные пути и другие меняющиеся без причины значения. Два запуска на неизменной БД и конфигурации должны создавать byte-identical отчёты. Старые файлы заданного output directory можно безопасно заменить только после успешного завершения расчёта; при ошибке не оставлять набор, выглядящий как полный новый отчёт.
+
+Console output должен кратко показать IS range, OOS cutoff/counts, Long/Short candidate/accepted/rejected counts и пути файлов. Он не должен выводить OOS performance.
+
+Exit codes:
+
+- `0` — validation и исследование успешно завершены, даже если baseline оказался слабым;
+- `1` — конфигурация, данные, БД или расчёт не позволяют получить корректный отчёт;
+- `2` — стандартная ошибка синтаксиса `argparse`.
+
+Нулевое число accepted events при наличии корректного исследования не маскировать: явно отразить в summary и `summary.md`; это исследовательский результат, а не повод менять параметры.
 
 ## 7. Тесты
 
-### Unit tests без сети и PostgreSQL
+Добавить соразмерные unit-тесты без сети:
 
-С fake client/repository/session abstractions покрыть:
+- строгая загрузка всех новых config-полей и их граничные ошибки;
+- известные короткие последовательности для EMA и Wilder ATR;
+- breakout использует только предыдущие свечи;
+- изменение данных после `t` не меняет факт сигнала, фильтры, SL и sizing на `t`;
+- Long/Short symmetry на зеркальном synthetic dataset;
+- swing не используется до подтверждения правыми свечами;
+- границы `1.5/3 ATR`, `2.5 ATR` и строгое `>1R`;
+- точный fixed-risk sizing без binary-float drift;
+- MFE/MAE и horizons для обоих направлений;
+- `TARGET_FIRST`, `STOP_FIRST`, `AMBIGUOUS`, `NEITHER`;
+- событие, чей horizon пересекает OOS cutoff, не попадает в performance;
+- OOS-свечи не влияют на IS signals/aggregates;
+- стабильный порядок и byte-identical report при повторе;
+- CLI selection, exit codes и отсутствие сетевого клиента.
 
-- initial range и ограничение launch time;
-- incremental range с overlap одной свечи;
-- последовательную обработку configured universe;
-- один symbol failure не останавливает остальные;
-- общий unsuccessful status при частичном сбое;
-- rollback/commit boundary на symbol;
-- защиту от unclosed/out-of-range/duplicate/wrong-symbol candles;
-- CLI selection и exit codes;
-- validator report formatting без SQL-зависимости, если форматирование вынесено отдельно.
+Добавить PostgreSQL integration-тест read-only пути на отдельной тестовой базе: валидный fixture проходит loader/study, порядок строк детерминирован, а количество/содержимое `instruments` и `candles` после команды не меняется. Не очищать рабочую базу.
 
-### PostgreSQL integration tests
-
-В отдельной временной test database покрыть:
-
-- instrument insert и metadata update;
-- сохранение candle batch;
-- identical replay: `written=0`, строки не меняются;
-- изменённая историческая свеча обновляется ровно один раз;
-- nullable turnover сравнивается корректно;
-- repeated sync не создаёт дубликаты;
-- latest open_time;
-- transaction rollback одного symbol;
-- validator обнаруживает gap, grid/closedness и invalid universe state;
-- валидный последовательный набор проходит validator.
-
-Standard `pytest` не обращается к Bybit. Существующие тесты шагов 0.1/0.2 должны продолжить проходить.
+Существующие `102` теста Этапа 0 должны продолжить проходить. Standard suite не обращается к Bybit.
 
 ## 8. Реальная приёмочная проверка
 
-После unit/integration тестов:
+На рабочей локальной базе с портом `5433`:
 
-1. Убедиться, что PostgreSQL healthy и migration head применён.
-2. Запустить `market-data sync` для всего universe с реальным public Bybit API.
-3. Запустить `market-data validate` для всего universe.
-4. Зафиксировать row count и min/max open_time для каждого symbol.
-5. Повторно запустить `market-data sync`.
-6. Подтвердить отсутствие дубликатов и минимальную инкрементальную загрузку с overlap.
-7. Снова выполнить validate.
+1. проверить `market-data validate`;
+2. выполнить breakout study для всех 12 symbols в `artifacts/stage1`;
+3. повторить команду без изменения БД/конфигурации и сравнить checksums всех пяти файлов;
+4. проверить, что manifest показывает fixed cutoff и не содержит OOS performance;
+5. вручную проверить минимум по одному принятому или отклонённому Long и Short candidate против исходных свечей;
+6. привести компактные Long/Short counts и основные IS-метрики, не раскрывая OOS;
+7. подтвердить, что рабочая БД не изменена.
 
-Рабочую базу и named volume после проверки не удалять. Если один symbol объективно не даёт требуемую историю или API недоступен, не ослаблять validator молча — записать точный блокер в `summary.md`.
+Слабые, неоднозначные или нулевые результаты baseline не исправлять подбором параметров. Их нужно честно записать: решение о переходе к Этапу 2 после архитектурной приёмки принимает пользователь.
 
 ## 9. Документация
 
 Обновить README:
 
-- архитектурный путь `Bybit → domain → service → repository → PostgreSQL`;
-- команды sync/validate;
-- initial и incremental range rules;
-- transaction per symbol;
-- идемпотентный upsert;
-- значения exit codes;
-- использование порта `5433`, если локальный `5432` занят;
-- предупреждение о сохранении named volume;
-- отсутствие торгового API и торговой логики.
+- формулу baseline человеческим языком;
+- точную команду и файлы отчёта;
+- семантику signal close и будущего пути с `t+1`;
+- fixed IS/OOS boundary и запрет просмотра OOS performance;
+- смысл MFE, MAE, `R` и `AMBIGUOUS`;
+- факт отсутствия costs, execution и portfolio simulation;
+- предупреждение, что параметры — непроверенная гипотеза, а не торговая рекомендация.
+
+Если реализация выявит новое существенное архитектурное или продуктово-риск решение, не принимать его молча: реализовать только безопасную обратимую часть и зафиксировать вопрос в `summary.md`.
 
 ## Что не делать
 
-- Не изменять существующую migration и схему таблиц без архитектурного блокера.
-- Не добавлять новые таблицы «на будущее».
-- Не удалять, truncate или пересоздавать рабочие market data.
-- Не добавлять async, concurrency, queue, scheduler или cache.
-- Не добавлять WebSocket, funding или Open Interest.
-- Не реализовывать setup, индикаторы, scoring, SL, backtest, Telegram или ML.
-- Не выбирать universe автоматически.
-- Не изменять `plan.md` и не объявлять шаг завершённым самостоятельно.
+- Не менять принятую схему Market Data и существующую migration.
+- Не записывать research results в PostgreSQL.
+- Не обращаться к Bybit из research-команды.
+- Не использовать OOS performance ни в коде отчёта, ни в ручной проверке Этапа 1.
+- Не подбирать и не сравнивать параметры, не добавлять score или ML.
+- Не добавлять pullback, momentum, ADX, RSI, MACD, Relative Volume, funding, OI или BTC context.
+- Не строить backtest, position lifecycle, equity curve, trailing или portfolio selector.
+- Не учитывать комиссии, slippage, funding, leverage, margin и liquidation.
+- Не добавлять scheduler, Telegram, WebSocket, server или торговый API.
+- Не превращать плохие данные или ошибку расчёта в сигнал.
+- Не изменять отметки в `plan.md` и не выполнять commit/push без отдельного указания пользователя.
 
-## Критерии приёмки
+## Критерии приёмки Этапа 1
 
-- Полный configured universe синхронизируется последовательным запуском.
-- Повторный запуск идемпотентен и не создаёт дубликаты.
-- Изменённая историческая свеча может быть безопасно обновлена.
-- Ошибка одного symbol изолирована transaction и отражается в общем exit code.
-- Validator обнаруживает gaps, незакрытые/невыравненные/некорректные данные.
-- CLI `sync` и `validate` имеют стабильные exit codes и безопасный вывод.
-- Все unit/integration/static проверки проходят.
-- Реальная БД содержит валидные закрытые `4H` данные по всем 12 configured symbols.
-- Повторная реальная sync/validate проверка успешна.
-- README обновлён.
-- `summary.md` полностью перезаписан по формату `AGENTS.md`.
+- Один baseline полностью определяется versioned config и повторяется без скрытых параметров.
+- Signal/filter/SL/sizing на `t` не зависят от будущих данных.
+- Long и Short реализованы зеркально и отчётность не смешивает их результаты.
+- Каждый breakout либо принят, либо имеет стабильные причины отказа.
+- Fixed-risk sizing и structural SL детерминированы.
+- Event study корректно считает MFE, MAE, оба barrier outcome и `1/3/7/14` day R-returns.
+- Same-candle порядок не угадывается и помечается `AMBIGUOUS`.
+- OOS с `2025-12-01T00:00:00Z` остаётся sealed, а IS event не пересекает cutoff.
+- Повторный реальный запуск создаёт byte-identical CSV/JSON.
+- Research-команда не меняет БД и не использует сеть.
+- Все unit/integration/static проверки проходят, существующий Stage 0 не сломан.
+- README и `summary.md` отражают точные правила, результаты и ограничения.
+- Отчёт достаточен для отдельного решения пользователя о переходе к Этапу 2; положительный результат стратегии не является условием технической приёмки.
 
 ## Перед завершением
 
-Разработческий чат должен:
+Разработческий чат обязан:
 
 1. показать итоговый `git status`;
-2. перечислить реально выполненные проверки и их результаты;
-3. привести компактную таблицу row count/min/max по 12 symbols;
-4. полностью перезаписать `summary.md`;
-5. перечислить пункты шага 0.3, которые считает кандидатами на выполнение;
-6. не изменять отметки в `plan.md`;
-7. не выполнять commit или push без отдельного указания пользователя.
+2. перечислить выполненные проверки и точные результаты;
+3. привести checksums повторных report files;
+4. привести компактные IS counts/метрики отдельно для Long и Short без OOS performance;
+5. полностью перезаписать корневой `summary.md` по формату `AGENTS.md`;
+6. перечислить все пункты Этапа 1, которые считает кандидатами на выполнение;
+7. явно перечислить долги, отклонения и вопросы;
+8. не изменять `plan.md` и не выполнять commit/push без отдельного указания пользователя.

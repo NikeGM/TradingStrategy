@@ -15,6 +15,9 @@ dependencies = [
     "SQLAlchemy==2.0.43",
 ]
 
+[project.scripts]
+trading-strategy = "trading_strategy.cli:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest==8.4.1",

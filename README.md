@@ -1,8 +1,11 @@
 # TradingStrategy
 
-Проект содержит локальный PostgreSQL, начальную схему Market Data и синхронный публичный
-клиент Bybit V5 для получения закрытых `4H` свечей. Клиент не использует API key/secret,
-не записывает данные в БД и не содержит торговой логики.
+Проект содержит воспроизводимый контур Market Data для закрытых `4H` свечей:
+
+`Bybit V5 public REST → domain models → sync service → repositories → PostgreSQL`.
+
+Клиент не использует API key/secret. Система не имеет торгового доступа к Bybit и пока не
+содержит setup, индикаторы, backtest или другую торговую логику.
 
 ## Требования
 
@@ -29,7 +32,12 @@ set +a
 для локальной разработки; их нельзя использовать во внешнем или production-окружении.
 
 Если порт `5432` занят, измените одновременно `POSTGRES_PORT` и порт в `DATABASE_URL`
-в локальном `.env`.
+в локальном `.env`, например на `5433`:
+
+```shell
+POSTGRES_PORT=5433
+DATABASE_URL=postgresql+psycopg://test:test@localhost:5433/trading_strategy
+```
 
 ### Конфигурация стратегии
 
@@ -75,6 +83,8 @@ docker compose stop
 
 Повторный `docker compose up -d` использует named volume `postgres_data`. Команда
 `docker compose down` также сохраняет named volume, пока явно не передан флаг `--volumes`.
+Не используйте `docker compose down --volumes` для обычной остановки: он удаляет локальную
+историю Market Data.
 
 ## Миграции
 
@@ -101,7 +111,54 @@ ruff check .
 
 Интеграционный тест миграций временно создаёт чистую базу `trading_strategy_test`, проверяет
 `upgrade → downgrade → upgrade` и удаляет только эту тестовую базу. Если `DATABASE_URL` не
-задан, интеграционный тест будет пропущен с явным сообщением.
+задан, PostgreSQL integration-тесты будут пропущены с явным сообщением. Repository/validator
+integration-тесты аналогично используют отдельную временную базу
+`trading_strategy_stage0_test`; рабочие таблицы они не очищают.
+
+## Команды Market Data
+
+После запуска PostgreSQL и `alembic upgrade head` первоначально синхронизировать весь
+configured universe и проверить сохранённые данные можно так:
+
+```shell
+trading-strategy market-data sync
+trading-strategy market-data validate
+```
+
+Эквивалентный запуск без console script:
+
+```shell
+python -m trading_strategy market-data sync
+python -m trading_strategy market-data validate
+```
+
+Обе команды принимают `--config PATH` и `--symbol SYMBOL`. Один symbol разрешён только если
+он входит в `market_data.universe`; без `--symbol` 12 инструментов обрабатываются
+последовательно в порядке TOML-конфигурации.
+
+При пустой истории sync запрашивает диапазон от максимума launch time инструмента и
+`now - 365 × history_years days` до текущего UTC-времени. При существующей истории range
+начинается с последней сохранённой свечи: overlap в одну свечу позволяет принять исправление
+источника. Незакрытые свечи повторно отклоняются service перед записью.
+
+HTTP-загрузка не входит в DB transaction. Для каждого symbol после успешной загрузки
+открывается отдельная transaction, в которой upsert выполняется батчами. Ошибка откатывает
+только этот symbol, остальные продолжают обрабатываться, а общий результат остаётся
+неуспешным. Идентичный replay не создаёт дубликаты и не меняет `updated_at`/`ingested_at`;
+реально изменившаяся историческая свеча обновляется.
+
+`market-data validate` ничего не исправляет. Он проверяет metadata configured universe,
+UTC `4H` grid, закрытость, уникальность, OHLCV-инварианты и непрерывность временного ряда,
+а также печатает row count, min/max, gaps и ограниченный набор примеров ошибок для каждого
+symbol.
+
+Exit codes обеих команд:
+
+- `0` — все выбранные symbols успешно синхронизированы или валидны;
+- `1` — operational/data error либо частичный сбой;
+- `2` — ошибка синтаксиса аргументов `argparse`.
+
+Ожидаемые ошибки выводятся без traceback, `DATABASE_URL`, пароля и полного ответа API.
 
 ## Публичный клиент Bybit
 
@@ -112,8 +169,8 @@ timezone-aware UTC границы `[start, end)`, запрашивает стр�
 
 REST kline не содержит признака `confirm`, поэтому свеча возвращается только при условии
 `open_time + 4 hours <= response.time`. Если server time отсутствует, используется локальный
-UTC clock. Текущая незакрытая свеча всегда исключается. Клиент сам не начинает загрузку
-трёхлетней истории: вызывающий код должен явно передать требуемый диапазон.
+UTC clock. Текущая незакрытая свеча всегда исключается. Диапазон initial/incremental загрузки
+задаёт sync service, а transport получает только явные UTC-границы.
 
 После unit-тестов выполнить один ручной read-only smoke request к mainnet:
 
@@ -123,7 +180,7 @@ UTC clock. Текущая незакрытая свеча всегда искл�
 
 Smoke получает `Instruments Info` и одну страницу `4H` candles для `BTCUSDT`, проверяет UTC,
 `Decimal` и отсутствие незакрытой свечи. Он ничего не записывает в PostgreSQL и не входит в
-стандартный test suite.
+стандартный test suite. Полная реальная синхронизация выполняется только явной CLI-командой.
 
 ## Начальная схема
 
