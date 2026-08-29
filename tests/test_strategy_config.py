@@ -54,6 +54,13 @@ min_expected_reward_r = "1"
 event_horizon_bars = 84
 horizon_bars = [6, 18, 42, 84]
 oos_start_utc = "2025-12-01T00:00:00Z"
+
+[research.simulation]
+taker_fee_rate = "0.00055"
+slippage_rate = "0.0005"
+trailing_activation_r = "1.5"
+trailing_atr_multipliers = ["2", "2.5", "3"]
+position_review_bars = 84
 """
 
 
@@ -93,6 +100,16 @@ def test_repository_strategy_config_preserves_exact_risk_values() -> None:
     assert breakout.event_horizon_bars == 84
     assert breakout.horizon_bars == (6, 18, 42, 84)
     assert breakout.oos_start_utc == datetime(2025, 12, 1, tzinfo=UTC)
+    simulation = config.research.simulation
+    assert simulation.taker_fee_rate == Decimal("0.00055")
+    assert simulation.slippage_rate == Decimal("0.0005")
+    assert simulation.trailing_activation_r == Decimal("1.5")
+    assert simulation.trailing_atr_multipliers == (
+        Decimal("2"),
+        Decimal("2.5"),
+        Decimal("3"),
+    )
+    assert simulation.position_review_bars == 84
 
 
 @pytest.mark.parametrize(
@@ -201,6 +218,70 @@ def test_strategy_config_reports_missing_file(tmp_path: Path) -> None:
     ],
 )
 def test_breakout_config_rejects_invalid_fields(
+    tmp_path: Path, old: str, new: str, message: str
+) -> None:
+    path = _write_config(tmp_path, VALID_CONFIG.replace(old, new))
+
+    with pytest.raises(ConfigurationError, match=message):
+        load_strategy_config(path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (
+            'taker_fee_rate = "0.00055"',
+            "taker_fee_rate = 0.00055",
+            "quoted decimal",
+        ),
+        (
+            'taker_fee_rate = "0.00055"',
+            'taker_fee_rate = "-0.1"',
+            "nonnegative finite",
+        ),
+        (
+            'slippage_rate = "0.0005"',
+            'slippage_rate = "NaN"',
+            "nonnegative finite",
+        ),
+        (
+            'slippage_rate = "0.0005"',
+            'slippage_rate = "1"',
+            "must be less than 1",
+        ),
+        (
+            'trailing_activation_r = "1.5"',
+            'trailing_activation_r = "0"',
+            "positive finite",
+        ),
+        (
+            'trailing_atr_multipliers = ["2", "2.5", "3"]',
+            'trailing_atr_multipliers = ["2", "2", "3"]',
+            "must be unique",
+        ),
+        (
+            'trailing_atr_multipliers = ["2", "2.5", "3"]',
+            'trailing_atr_multipliers = ["2", "3", "2.5"]',
+            "strictly increasing",
+        ),
+        (
+            'trailing_atr_multipliers = ["2", "2.5", "3"]',
+            'trailing_atr_multipliers = ["2", 2.5, "3"]',
+            "quoted decimal",
+        ),
+        (
+            "position_review_bars = 84",
+            "position_review_bars = 83",
+            "must equal 84",
+        ),
+        (
+            "position_review_bars = 84",
+            "position_review_bars = 84\nunknown = 1",
+            "contains unknown field",
+        ),
+    ],
+)
+def test_simulation_config_rejects_invalid_fields(
     tmp_path: Path, old: str, new: str, message: str
 ) -> None:
     path = _write_config(tmp_path, VALID_CONFIG.replace(old, new))

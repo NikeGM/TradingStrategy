@@ -1,0 +1,234 @@
+{
+  "data": {
+    "ADAUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    },
+    "AVAXUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    },
+    "BCHUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    },
+    "BNBUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    },
+    "BTCUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    },
+    "DOGEUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    },
+    "DOTUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    },
+    "ETHUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    },
+    "LINKUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    },
+    "LTCUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    },
+    "SOLUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    },
+    "XRPUSDT": {
+      "in_sample": {
+        "end": "2025-11-30T20:00:00Z",
+        "row_count": 4944,
+        "start": "2023-08-30T00:00:00Z"
+      },
+      "out_of_sample_sealed": {
+        "end": "2026-08-29T00:00:00Z",
+        "row_count": 1627,
+        "start": "2025-12-01T00:00:00Z"
+      }
+    }
+  },
+  "oos_cutoff_utc": "2025-12-01T00:00:00Z",
+  "parameters": {
+    "breakout": {
+      "atr_buffer": "0.25",
+      "atr_period": 14,
+      "breakout_lookback_bars": 20,
+      "ema_fast_period": 50,
+      "ema_slow_period": 200,
+      "event_horizon_bars": 84,
+      "expected_reward_lookback_bars": 540,
+      "horizon_bars": [
+        6,
+        18,
+        42,
+        84
+      ],
+      "max_overextension_atr": "2.5",
+      "max_stop_atr": "3",
+      "min_expected_reward_r": "1",
+      "min_stop_atr": "1.5",
+      "oos_start_utc": "2025-12-01T00:00:00Z",
+      "swing_left_bars": 2,
+      "swing_right_bars": 2,
+      "swing_search_bars": 40
+    },
+    "market_data": {
+      "category": "linear",
+      "exchange": "bybit",
+      "history_years": 3,
+      "timeframe": "4H",
+      "universe": [
+        "BTCUSDT",
+        "ETHUSDT",
+        "SOLUSDT",
+        "BNBUSDT",
+        "XRPUSDT",
+        "DOGEUSDT",
+        "ADAUSDT",
+        "AVAXUSDT",
+        "LINKUSDT",
+        "LTCUSDT",
+        "BCHUSDT",
+        "DOTUSDT"
+      ]
+    },
+    "portfolio": {
+      "capital_usdt": "3375",
+      "max_cluster_risk": "0.015",
+      "max_open_futures_risk": "0.0225",
+      "max_positions": 3,
+      "risk_per_trade": "0.0075"
+    },
+    "simulation": {
+      "position_review_bars": 84,
+      "slippage_rate": "0.0005",
+      "taker_fee_rate": "0.00055",
+      "trailing_activation_r": "1.5",
+      "trailing_atr_multipliers": [
+        "2",
+        "2.5",
+        "3"
+      ]
+    }
+  },
+  "partition": "IN_SAMPLE",
+  "schema_version": "stage2.breakout_simulation.phase_a.v1",
+  "stage1_rule_schema_version": "stage1.breakout.v1",
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "ADAUSDT",
+    "AVAXUSDT",
+    "LINKUSDT",
+    "LTCUSDT",
+    "BCHUSDT",
+    "DOTUSDT"
+  ],
+  "warnings": [
+    "OOS SEALED — NOT RUN",
+    "Independent-event cohort curve; overlapping events are not suppressed and this is not executable portfolio equity.",
+    "Funding is excluded; leverage, margin, liquidation, lot-size rounding, and portfolio constraints are not modeled."
+  ]
+}

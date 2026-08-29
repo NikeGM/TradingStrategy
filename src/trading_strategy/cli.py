@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 from collections.abc import Sequence
+from decimal import Decimal
 from pathlib import Path
 
 from trading_strategy.config import load_database_settings
@@ -19,7 +20,13 @@ from trading_strategy.market_data.validator import (
     format_symbol_validation,
 )
 from trading_strategy.research.domain import Direction, ResearchError
+from trading_strategy.research.reports import format_decimal
 from trading_strategy.research.service import BreakoutResearchService, BreakoutStudyRun
+from trading_strategy.research.simulation import TradeState
+from trading_strategy.research.simulation_service import (
+    BreakoutSimulationRun,
+    BreakoutSimulationService,
+)
 from trading_strategy.strategy_config import (
     DEFAULT_STRATEGY_CONFIG_PATH,
     StrategyConfig,
@@ -82,6 +89,32 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path("artifacts/stage1"),
         help="directory for deterministic CSV/JSON artifacts",
     )
+    simulation = research_commands.add_parser(
+        "simulate-breakout",
+        help="simulate accepted Stage 1 events on in-sample data only",
+    )
+    simulation.add_argument(
+        "--partition",
+        choices=("in-sample",),
+        required=True,
+        help="Phase A permits only the sealed in-sample partition",
+    )
+    simulation.add_argument(
+        "--symbol",
+        help="one configured symbol; the complete universe is used by default",
+    )
+    simulation.add_argument(
+        "--config",
+        type=Path,
+        default=DEFAULT_STRATEGY_CONFIG_PATH,
+        help="path to the versioned strategy TOML",
+    )
+    simulation.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("artifacts/stage2/is"),
+        help="directory for deterministic Phase A IS artifacts",
+    )
     return parser
 
 
@@ -133,6 +166,20 @@ def run_breakout_research(
     try:
         session_factory = create_session_factory(engine)
         return BreakoutResearchService(config, session_factory).run(
+            symbols, output_dir
+        )
+    finally:
+        engine.dispose()
+
+
+def run_breakout_simulation(
+    config: StrategyConfig, symbols: Sequence[str], output_dir: Path
+) -> BreakoutSimulationRun:
+    database_settings = load_database_settings()
+    engine = create_database_engine(database_settings)
+    try:
+        session_factory = create_session_factory(engine)
+        return BreakoutSimulationService(config, session_factory).run(
             symbols, output_dir
         )
     finally:
@@ -196,6 +243,51 @@ def _print_breakout_research(run: BreakoutStudyRun, config: StrategyConfig) -> N
     print("FILES " + " ".join(str(path) for path in run.artifacts.files))
 
 
+def _print_breakout_simulation(
+    run: BreakoutSimulationRun, config: StrategyConfig
+) -> None:
+    is_start = min(partition.in_sample_start for partition in run.result.partitions)
+    is_end = max(partition.in_sample_end for partition in run.result.partitions)
+    is_rows = sum(partition.in_sample_count for partition in run.result.partitions)
+    print(
+        f"IS ONLY range={is_start.isoformat()}..{is_end.isoformat()} rows={is_rows}"
+    )
+    print(
+        "OOS SEALED — NOT RUN "
+        f"cutoff={config.research.breakout.oos_start_utc.isoformat()}"
+    )
+    for variant in run.result.variants:
+        trades = variant.trades
+        opened = sum(trade.opened for trade in trades)
+        skipped = len(trades) - opened
+        initial = sum(
+            trade.final_state is TradeState.CLOSED_INITIAL_STOP for trade in trades
+        )
+        trailing = sum(
+            trade.final_state is TradeState.CLOSED_TRAILING_STOP for trade in trades
+        )
+        boundary = sum(
+            trade.final_state is TradeState.OPEN_AT_PARTITION_BOUNDARY
+            for trade in trades
+        )
+        net_pnl = sum(
+            (
+                trade.net_pnl_usdt
+                for trade in trades
+                if trade.net_pnl_usdt is not None
+            ),
+            start=Decimal(0),
+        )
+        print(
+            f"{variant.direction.value} trailing_atr="
+            f"{format_decimal(variant.trailing_atr_multiplier)} "
+            f"accepted={len(trades)} opened={opened} gap_skips={skipped} "
+            f"initial_exits={initial} trailing_exits={trailing} "
+            f"boundary_open={boundary} realized_net_usdt={format_decimal(net_pnl)}"
+        )
+    print("FILES " + " ".join(str(path) for path in run.artifacts.files))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -213,8 +305,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = run_market_data_validation(config, symbols)
             _print_validation_report(report)
             return 0 if report.valid else 1
-        run = run_breakout_research(config, symbols, args.output_dir)
-        _print_breakout_research(run, config)
+        if args.research_command == "breakout-study":
+            run = run_breakout_research(config, symbols, args.output_dir)
+            _print_breakout_research(run, config)
+            return 0
+        simulation_run = run_breakout_simulation(config, symbols, args.output_dir)
+        _print_breakout_simulation(simulation_run, config)
         return 0
     except (
         CommandError,

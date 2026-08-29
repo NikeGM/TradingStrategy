@@ -1,12 +1,13 @@
 # TradingStrategy
 
-Проект содержит воспроизводимый контур Market Data и один read-only event study для
-закрытых `4H` свечей:
+Проект содержит воспроизводимый контур Market Data, read-only event study и IS-симулятор
+для закрытых `4H` свечей:
 
-`Bybit V5 public REST → PostgreSQL → validation → breakout study → CSV/JSON`.
+`Bybit V5 public REST → PostgreSQL → validation → breakout study → IS simulation → CSV/JSON`.
 
 Клиент не использует API key/secret. Система не имеет торгового доступа к Bybit. Breakout
-study не является backtest, не моделирует сделки и никогда не обращается к сети.
+study и simulator никогда не обращаются к сети и не изменяют PostgreSQL. Simulator остаётся
+исследовательской моделью независимых событий, а не разрешением на реальную торговлю.
 
 ## Требования
 
@@ -49,6 +50,11 @@ DATABASE_URL=postgresql+psycopg://test:test@localhost:5433/trading_strategy
 overextension, expected-room proxy, горизонты event study и календарный OOS cutoff. Точные
 денежные значения, доли и дробные параметры записаны как TOML-строки и загружаются в
 `Decimal`, без промежуточного binary float.
+
+Отдельная секция `[research.simulation]` фиксирует Phase A Этапа 2: taker fee `0.055%` на
+каждый fill, неблагоприятный slippage `0.05%`, активацию trailing на `+1.5R`, варианты
+fixed-distance trailing `2/2.5/3 × ATR[t]` и `POSITION REVIEW` после 84 полностью прошедших
+bars. Эти значения являются версионируемыми гипотезами и не подбираются по результатам.
 
 Loader строго поддерживает только `exchange = "bybit"`, `category = "linear"` и
 `timeframe = "4H"`. Конфигурация стратегии не читается из environment и не меняет universe
@@ -232,6 +238,103 @@ drawdown; всё это относится к следующим этапам п
 
 Exit codes research-команды: `0` — корректный отчёт (независимо от качества результата),
 `1` — configuration/data/database/calculation error, `2` — синтаксис `argparse`.
+
+## IS trade simulation — Этап 2, Phase A
+
+После принятого Stage 1 запустить сравнение трёх trailing-вариантов для полного universe:
+
+```shell
+trading-strategy research simulate-breakout \
+  --partition in-sample \
+  --output-dir artifacts/stage2/is
+```
+
+Команда также поддерживает `--config PATH` и диагностический `--symbol SYMBOL`. Единственное
+допустимое значение `--partition` сейчас — `in-sample`: `out-of-sample` отклоняется
+`argparse` с exit code `2` до загрузки или расчёта performance. Simulator повторно вызывает
+Market Data validation, читает локальные свечи и использует только уже принятые causal
+Stage 1 events. Structural SL, `ATR[t]` и правила baseline не пересчитываются другим
+алгоритмом и не меняются.
+
+### Entry, fixed risk и расходы
+
+Сигнал известен на close свечи `t`; виртуальный вход происходит на open непрерывной свечи
+`t+1`. Для Long `entry_fill = open[t+1] × (1 + slippage)`, для Short —
+`open[t+1] × (1 - slippage)`. Если open или adverse fill уже находится за structural SL,
+событие получает `SKIPPED_GAP_THROUGH_STOP`, а позиция не открывается.
+
+Для открытой сделки исходный gross risk всегда равен `3375 × 0.0075 = 25.3125 USDT`:
+
+```text
+initial_risk_per_unit = abs(entry_fill - structural_stop)
+quantity = 25.3125 / initial_risk_per_unit
+entry_fee = quantity × entry_fill × taker_fee_rate
+```
+
+Quantity не округляется по lot size; leverage, margin и liquidation не моделируются. Stop,
+действовавший до начала свечи, проверяется первым. При gap Long получает base fill на худшем
+из open и stop, Short — симметрично; затем выход дополнительно ухудшается на slippage.
+Каждый выход платит отдельную taker fee:
+
+```text
+Long gross PnL  = quantity × (exit_fill - entry_fill)
+Short gross PnL = quantity × (entry_fill - exit_fill)
+net PnL         = gross PnL - entry_fee - exit_fee
+realized R      = net PnL / 25.3125
+```
+
+Baseline `0.055%` соответствует опубликованной базовой taker fee Bybit для non-VIP
+perpetual/futures на дату фиксации решения, но тариф зависит от account, региона и VIP.
+Перед paper/live необходимо проверить `My Fee Rate` в аккаунте; источник:
+[Bybit Trading Fee Structure](https://www.bybit.com/en/help-center/article/Trading-Fee-Structure).
+Slippage `0.05%` — консервативная исследовательская оценка, а не измеренное исполнение.
+
+### Conservative fixed-ATR trailing
+
+Каждая сделка независимо прогоняется для `2`, `2.5` и `3 × ATR[t]`; значение `ATR[t]`
+фиксируется на весь lifecycle. На каждой OHLC-свече порядок строго такой:
+
+1. проверить stop, существовавший до начала свечи;
+2. если он сработал, закрыть сделку и не использовать high/low этой свечи дальше;
+3. иначе после close обновить favorable extreme;
+4. при первом достижении `+1.5R` активировать trailing только для следующей свечи;
+5. ratchet, рассчитанный по завершённой свече, также применить только со следующей;
+6. никогда не ослаблять stop.
+
+Новый stop защищает не хуже расчётного breakeven после normal non-gap exit, обеих fees и
+exit slippage. Trigger вычисляется отдельно для направлений:
+
+```text
+Long BE  = entry_fill × (1 + fee) / ((1 - fee) × (1 - slippage))
+Short BE = entry_fill × (1 - fee) / ((1 + fee) × (1 + slippage))
+```
+
+Если позиция пережила 84 полных bars от entry, журнал получает `POSITION_REVIEW_DUE`, но
+time-exit не создаётся. Открытая до IS cutoff позиция получает
+`OPEN_AT_PARTITION_BOUNDARY`: её последний IS close переоценивается с предполагаемыми
+adverse slippage и exit fee. `marked_net_pnl_usdt/marked_r` остаются отделены от
+`net_pnl_usdt/realized_r`; ни одна свеча с временем `>= 2025-12-01T00:00:00Z` не может
+закрыть, активировать trailing или переоценить IS-сделку.
+
+### Артефакты и ограничения curve
+
+Атомарно публикуются шесть trade CSV (`trades_long_2.csv` … `trades_short_3.csv`),
+`curves.csv`, `comparison.json` и `manifest.json`. Каждая trade row содержит entry/risk,
+fees/slippage, stop, activation/review, стабильный JSON всех state transitions, exit либо
+boundary mark и итоговые `R`/USDT. Повтор на неизменных БД/config создаёт byte-identical
+файлы без wall-clock timestamps и абсолютных путей.
+
+`curves.csv` — только `independent-event cohort curve`: closed event добавляет net PnL во
+время exit, а все boundary marks — отдельным финальным snapshot. Overlapping events не
+подавляются, доступный капитал и margin не проверяются, fixed risk не compounding. Поэтому
+realized/marked equity и drawdown нужны для сравнения вариантов и не являются исполнимой
+portfolio equity. Long и Short сравниваются отдельно; combined view только дополнительный.
+Команда не выбирает победителя и не создаёт frozen selection.
+
+Funding исключён из каждого Phase A отчёта; также отсутствуют OI, dynamic ATR, lot-size,
+leverage, margin, liquidation и Portfolio Selector. После просмотра IS пользователь отдельно
+выбирает допустимые направления и один multiplier для каждого. До такого решения OOS
+остаётся sealed; Phase A console и manifest явно сообщают `OOS SEALED — NOT RUN`.
 
 ## Публичный клиент Bybit
 

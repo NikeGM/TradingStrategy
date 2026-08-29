@@ -62,10 +62,22 @@ class BreakoutResearchConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class SimulationResearchConfig:
+    """Versioned parameters for the Stage 2 Phase A simulator."""
+
+    taker_fee_rate: Decimal
+    slippage_rate: Decimal
+    trailing_activation_r: Decimal
+    trailing_atr_multipliers: tuple[Decimal, ...]
+    position_review_bars: int
+
+
+@dataclass(frozen=True, slots=True)
 class ResearchConfig:
     """Versioned research settings."""
 
     breakout: BreakoutResearchConfig
+    simulation: SimulationResearchConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +118,23 @@ def _required_decimal(table: Mapping[str, Any], field: str) -> Decimal:
     return value
 
 
+def _required_nonnegative_decimal(
+    table: Mapping[str, Any], field: str
+) -> Decimal:
+    raw_value = table.get(field.rsplit(".", 1)[-1])
+    if not isinstance(raw_value, str):
+        raise ConfigurationError(
+            f"{field} must be a quoted decimal string to preserve exact precision"
+        )
+    try:
+        value = Decimal(raw_value)
+    except InvalidOperation as exc:
+        raise ConfigurationError(f"{field} must be a valid decimal number") from exc
+    if not value.is_finite() or value < 0:
+        raise ConfigurationError(f"{field} must be a nonnegative finite decimal")
+    return value
+
+
 def _required_int(table: Mapping[str, Any], field: str) -> int:
     value = table.get(field.rsplit(".", 1)[-1])
     if isinstance(value, bool) or not isinstance(value, int):
@@ -128,6 +157,33 @@ def _required_int_array(table: Mapping[str, Any], field: str) -> tuple[int, ...]
     for index, value in enumerate(raw_value):
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ConfigurationError(f"{field}[{index}] must be a positive integer")
+        values.append(value)
+    return tuple(values)
+
+
+def _required_positive_decimal_array(
+    table: Mapping[str, Any], field: str
+) -> tuple[Decimal, ...]:
+    raw_value = table.get(field.rsplit(".", 1)[-1])
+    if not isinstance(raw_value, list) or not raw_value:
+        raise ConfigurationError(f"{field} must be a non-empty quoted decimal array")
+    values: list[Decimal] = []
+    for index, raw_item in enumerate(raw_value):
+        item_field = f"{field}[{index}]"
+        if not isinstance(raw_item, str):
+            raise ConfigurationError(
+                f"{item_field} must be a quoted decimal string to preserve exact precision"
+            )
+        try:
+            value = Decimal(raw_item)
+        except InvalidOperation as exc:
+            raise ConfigurationError(
+                f"{item_field} must be a valid decimal number"
+            ) from exc
+        if not value.is_finite() or value <= 0:
+            raise ConfigurationError(
+                f"{item_field} must be a positive finite decimal"
+            )
         values.append(value)
     return tuple(values)
 
@@ -177,7 +233,8 @@ def load_strategy_config(
     market_data_table = _required_table(document, "market_data")
     research_table = _required_table(document, "research")
     breakout_table = _required_table(research_table, "research.breakout")
-    _reject_unknown_fields(research_table, {"breakout"}, "research")
+    simulation_table = _required_table(research_table, "research.simulation")
+    _reject_unknown_fields(research_table, {"breakout", "simulation"}, "research")
     _reject_unknown_fields(
         breakout_table,
         {
@@ -199,6 +256,17 @@ def load_strategy_config(
             "swing_search_bars",
         },
         "research.breakout",
+    )
+    _reject_unknown_fields(
+        simulation_table,
+        {
+            "position_review_bars",
+            "slippage_rate",
+            "taker_fee_rate",
+            "trailing_activation_r",
+            "trailing_atr_multipliers",
+        },
+        "research.simulation",
     )
 
     portfolio = PortfolioConfig(
@@ -315,6 +383,53 @@ def load_strategy_config(
             "research.breakout maximum horizon must equal event_horizon_bars"
         )
 
+    simulation = SimulationResearchConfig(
+        taker_fee_rate=_required_nonnegative_decimal(
+            simulation_table, "research.simulation.taker_fee_rate"
+        ),
+        slippage_rate=_required_nonnegative_decimal(
+            simulation_table, "research.simulation.slippage_rate"
+        ),
+        trailing_activation_r=_required_decimal(
+            simulation_table, "research.simulation.trailing_activation_r"
+        ),
+        trailing_atr_multipliers=_required_positive_decimal_array(
+            simulation_table, "research.simulation.trailing_atr_multipliers"
+        ),
+        position_review_bars=_required_positive_int(
+            simulation_table, "research.simulation.position_review_bars"
+        ),
+    )
+    if simulation.taker_fee_rate >= 1:
+        raise ConfigurationError(
+            "research.simulation.taker_fee_rate must be less than 1"
+        )
+    if simulation.slippage_rate >= 1:
+        raise ConfigurationError(
+            "research.simulation.slippage_rate must be less than 1"
+        )
+    if len(set(simulation.trailing_atr_multipliers)) != len(
+        simulation.trailing_atr_multipliers
+    ):
+        raise ConfigurationError(
+            "research.simulation.trailing_atr_multipliers must be unique"
+        )
+    if any(
+        current >= following
+        for current, following in zip(
+            simulation.trailing_atr_multipliers,
+            simulation.trailing_atr_multipliers[1:],
+            strict=False,
+        )
+    ):
+        raise ConfigurationError(
+            "research.simulation.trailing_atr_multipliers must be strictly increasing"
+        )
+    if simulation.position_review_bars != 84:
+        raise ConfigurationError(
+            "research.simulation.position_review_bars must equal 84"
+        )
+
     return StrategyConfig(
         portfolio=portfolio,
         market_data=MarketDataConfig(
@@ -324,5 +439,5 @@ def load_strategy_config(
             history_years=history_years,
             universe=tuple(universe),
         ),
-        research=ResearchConfig(breakout=breakout),
+        research=ResearchConfig(breakout=breakout, simulation=simulation),
     )
