@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -25,7 +26,9 @@ from trading_strategy.market_data.repositories import (
 )
 from trading_strategy.market_data.service import MarketDataSyncService
 from trading_strategy.market_data.validator import MarketDataValidator
-from trading_strategy.strategy_config import MarketDataConfig
+from trading_strategy.research.reports import REPORT_NAMES
+from trading_strategy.research.service import BreakoutResearchService
+from trading_strategy.strategy_config import MarketDataConfig, load_strategy_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FIXED_INGESTED_AT = datetime(2020, 1, 1, tzinfo=UTC)
@@ -418,3 +421,80 @@ def test_validator_detects_invalid_universe_state(
     assert any("instrument_disabled" in example for example in result.error_examples)
     assert any("instrument_quote" in example for example in result.error_examples)
     assert any("missing_candles" in example for example in result.error_examples)
+
+
+@pytest.mark.integration
+def test_breakout_research_service_is_read_only_and_deterministically_ordered(
+    sessions: sessionmaker[Session], tmp_path: Path
+) -> None:
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    candles = [_candle(start + timedelta(hours=4 * index)) for index in range(15)]
+    with sessions.begin() as session:
+        instrument_id = InstrumentRepository(session).upsert(_instrument()).instrument_id
+        CandleRepository(session).upsert_batch(
+            instrument_id, "BTCUSDT", "4H", candles
+        )
+
+    loaded = load_strategy_config()
+    breakout = replace(
+        loaded.research.breakout,
+        breakout_lookback_bars=3,
+        ema_fast_period=2,
+        ema_slow_period=3,
+        atr_period=2,
+        swing_left_bars=1,
+        swing_right_bars=1,
+        swing_search_bars=5,
+        expected_reward_lookback_bars=3,
+        event_horizon_bars=2,
+        horizon_bars=(1, 2),
+        oos_start_utc=start + timedelta(hours=48),
+    )
+    config = replace(
+        loaded,
+        market_data=_market_config("BTCUSDT"),
+        research=replace(loaded.research, breakout=breakout),
+    )
+
+    def snapshot() -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+        with sessions() as session:
+            instruments = session.execute(
+                select(
+                    Instrument.id,
+                    Instrument.exchange,
+                    Instrument.category,
+                    Instrument.symbol,
+                    Instrument.base_asset,
+                    Instrument.quote_asset,
+                    Instrument.enabled,
+                    Instrument.created_at,
+                    Instrument.updated_at,
+                ).order_by(Instrument.id)
+            ).all()
+            stored_candles = session.execute(
+                select(
+                    Candle.instrument_id,
+                    Candle.timeframe,
+                    Candle.open_time,
+                    Candle.open,
+                    Candle.high,
+                    Candle.low,
+                    Candle.close,
+                    Candle.volume,
+                    Candle.turnover,
+                    Candle.ingested_at,
+                ).order_by(Candle.instrument_id, Candle.timeframe, Candle.open_time)
+            ).all()
+        return [tuple(row) for row in instruments], [tuple(row) for row in stored_candles]
+
+    before = snapshot()
+    output_dir = tmp_path / "stage1"
+    run = BreakoutResearchService(config, sessions).run(("BTCUSDT",), output_dir)
+    after = snapshot()
+
+    assert before == after
+    assert run.result.symbols == ("BTCUSDT",)
+    assert run.result.partitions[0].in_sample_count == 12
+    assert run.result.partitions[0].out_of_sample_count == 3
+    assert tuple(path.name for path in run.artifacts.files) == REPORT_NAMES
+    assert all(path.is_file() for path in run.artifacts.files)

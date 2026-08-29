@@ -1,4 +1,4 @@
-"""Command-line interface for Market Data synchronization and validation."""
+"""Command-line interface for Market Data and sealed research workflows."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from trading_strategy.market_data.validator import (
     ValidationReport,
     format_symbol_validation,
 )
+from trading_strategy.research.domain import Direction, ResearchError
+from trading_strategy.research.service import BreakoutResearchService, BreakoutStudyRun
 from trading_strategy.strategy_config import (
     DEFAULT_STRATEGY_CONFIG_PATH,
     StrategyConfig,
@@ -54,6 +56,32 @@ def build_parser() -> argparse.ArgumentParser:
             default=DEFAULT_STRATEGY_CONFIG_PATH,
             help="path to the versioned strategy TOML",
         )
+
+    research = root_commands.add_parser(
+        "research", help="run sealed read-only research"
+    )
+    research_commands = research.add_subparsers(
+        dest="research_command", required=True
+    )
+    breakout = research_commands.add_parser(
+        "breakout-study", help="run the fixed Stage 1 breakout event study"
+    )
+    breakout.add_argument(
+        "--symbol",
+        help="one configured symbol; the complete universe is used by default",
+    )
+    breakout.add_argument(
+        "--config",
+        type=Path,
+        default=DEFAULT_STRATEGY_CONFIG_PATH,
+        help="path to the versioned strategy TOML",
+    )
+    breakout.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("artifacts/stage1"),
+        help="directory for deterministic CSV/JSON artifacts",
+    )
     return parser
 
 
@@ -97,6 +125,20 @@ def run_market_data_validation(
         engine.dispose()
 
 
+def run_breakout_research(
+    config: StrategyConfig, symbols: Sequence[str], output_dir: Path
+) -> BreakoutStudyRun:
+    database_settings = load_database_settings()
+    engine = create_database_engine(database_settings)
+    try:
+        session_factory = create_session_factory(engine)
+        return BreakoutResearchService(config, session_factory).run(
+            symbols, output_dir
+        )
+    finally:
+        engine.dispose()
+
+
 def _print_sync_report(report: SyncReport) -> None:
     for result in report.results:
         status = "OK" if result.success else "FAILED"
@@ -127,6 +169,33 @@ def _print_validation_report(report: ValidationReport) -> None:
     )
 
 
+def _print_breakout_research(run: BreakoutStudyRun, config: StrategyConfig) -> None:
+    result = run.result
+    is_start = min(partition.in_sample_start for partition in result.partitions)
+    is_end = max(partition.in_sample_end for partition in result.partitions)
+    is_rows = sum(partition.in_sample_count for partition in result.partitions)
+    oos_rows = sum(partition.out_of_sample_count for partition in result.partitions)
+    print(
+        f"IS range={is_start.isoformat()}..{is_end.isoformat()} rows={is_rows}"
+    )
+    print(
+        f"OOS SEALED cutoff={config.research.breakout.oos_start_utc.isoformat()} "
+        f"rows={oos_rows} performance=NOT_COMPUTED"
+    )
+    for direction, events in (
+        (Direction.LONG, result.long_events),
+        (Direction.SHORT, result.short_events),
+    ):
+        rejected = sum(
+            rejection.direction is direction for rejection in result.rejections
+        )
+        print(
+            f"{direction.value} candidates={len(events) + rejected} "
+            f"accepted={len(events)} rejected={rejected}"
+        )
+    print("FILES " + " ".join(str(path) for path in run.artifacts.files))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -136,14 +205,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         config = load_strategy_config(args.config)
         symbols = _selected_symbols(config, args.symbol)
-        if args.market_command == "sync":
-            report = run_market_data_sync(config, symbols)
-            _print_sync_report(report)
-            return 0 if report.success else 1
-        report = run_market_data_validation(config, symbols)
-        _print_validation_report(report)
-        return 0 if report.valid else 1
-    except (CommandError, ConfigurationError, DatabaseOperationError) as exc:
+        if args.root_command == "market-data":
+            if args.market_command == "sync":
+                report = run_market_data_sync(config, symbols)
+                _print_sync_report(report)
+                return 0 if report.success else 1
+            report = run_market_data_validation(config, symbols)
+            _print_validation_report(report)
+            return 0 if report.valid else 1
+        run = run_breakout_research(config, symbols, args.output_dir)
+        _print_breakout_research(run, config)
+        return 0
+    except (
+        CommandError,
+        ConfigurationError,
+        DatabaseOperationError,
+        ResearchError,
+    ) as exc:
         logger.error("%s", str(exc).replace("\n", " ")[:300])
         return 1
 

@@ -24,3 +24,21 @@ universe = [
     "BCHUSDT",
     "DOTUSDT",
 ]
+
+[research.breakout]
+breakout_lookback_bars = 20
+ema_fast_period = 50
+ema_slow_period = 200
+atr_period = 14
+swing_left_bars = 2
+swing_right_bars = 2
+swing_search_bars = 40
+atr_buffer = "0.25"
+min_stop_atr = "1.5"
+max_stop_atr = "3"
+max_overextension_atr = "2.5"
+expected_reward_lookback_bars = 540
+min_expected_reward_r = "1"
+event_horizon_bars = 84
+horizon_bars = [6, 18, 42, 84]
+oos_start_utc = "2025-12-01T00:00:00Z"

@@ -1,317 +1,378 @@
-# Задание для разработческого чата: Этап 1
+# Задание для разработческого чата: Этап 2
 
-## Цель
+## Цель этапа
 
-Полностью реализовать `Этап 1 — минимальный breakout-сканер и event study` из `plan.md`.
+Реализовать `Этап 2 — симулятор сделки` из `plan.md`: превратить принятые IS breakout-events Этапа 1 в детерминированные независимые виртуальные сделки с next-bar-open entry, первоначальным SL, комиссиями, slippage и тремя простыми вариантами fixed-ATR trailing.
 
-Нужно проверить одну заранее зафиксированную гипотезу `breakout` на уже сохранённых закрытых `4H` свечах: получить воспроизводимые Long/Short-сигналы без look-ahead, объяснимые причины отказа, структурный SL, теоретический размер позиции и event study по будущему пути цены. Результат этапа — исследовательский отчёт, позволяющий пользователю решить, переходить ли к симулятору сделки.
+Этап 1 принят. Его baseline, Long/Short-разделение и канонические артефакты нельзя менять задним числом. Период начиная с `2025-12-01T00:00:00Z` остаётся sealed OOS.
 
-Этап 0 принят. Существующие Market Data, PostgreSQL schema, миграция, sync и validator нельзя переделывать без обнаруженного блокера. Инструкция относится ко всему Этапу 1; разработческий чат последовательно закрывает все пункты этапа, а не останавливается после отдельной внутренней части.
+Этап 2 имеет две фазы внутри одной stage-инструкции:
+
+1. `Phase A — IS simulation and selection evidence`: реализовать simulator и сравнить варианты только на IS.
+2. `Phase B — one-time OOS`: после отдельного прямого подтверждения пользователя зафиксировать выбранную модель и ровно один раз раскрыть OOS.
+
+Текущее задание разрешает выполнить только Phase A. После полного IS-отчёта разработческий чат обязан остановиться, перезаписать `summary.md` и запросить выбор/подтверждение пользователя. Реальный OOS запуск, OOS-signals и OOS-performance до этого запрещены. Это осознанный gate `D-037`, а не незавершённость разработчика.
 
 ## Принятые границы
 
-- Источник исследования — только локальная PostgreSQL и только данные, прошедшие существующий validator.
-- Setup — только `breakout`; Long и Short реализуются симметрично, но считаются и выводятся раздельно.
-- Реализуется ровно один baseline из `H-005`; grid search, оптимизация и сравнение вариантов запрещены.
-- Исследование read-only: новые таблицы и миграции не нужны, сигналы в PostgreSQL не сохраняются.
-- Сигнал формируется на закрытии свечи `t` только из данных с временем не позднее `t`.
-- Цена входа в event study — `close[t]`. Будущий путь начинается со свечи `t+1`.
-- Комиссии, funding, slippage, реальная цена исполнения, trailing, equity curve и конкуренция позиций относятся к Этапу 2 или позже.
-- Период с `2025-12-01T00:00:00Z` полностью закрыт как out-of-sample. Его performance нельзя рассчитывать или показывать в Этапе 1.
+- Использовать только принятые Stage 1 breakout rules и сохранённые закрытые `4H` candles.
+- Не менять параметры setup, фильтры, structural SL или Stage 1 reports.
+- Long и Short симулировать и оценивать раздельно; combined-метрики являются дополнительными.
+- Каждый принятый signal — независимый research event. Пересечения, доступный капитал, margin и максимум позиций пока не ограничивают входы.
+- Все деньги, цены, fees, slippage, quantity, PnL и `R` рассчитывать детерминированно через `Decimal`, без binary float.
+- Research path остаётся read-only для PostgreSQL и не обращается к Bybit.
+- Новые таблицы, миграции и runtime-зависимости не нужны.
+- Funding не учитывать: необходимые исторические данные появятся на более позднем этапе. Ограничение должно быть заметно в каждом отчёте.
+- Simulator не является разрешением на реальную торговлю.
 
-## 1. Слои и зависимости
+## 1. Версионируемая конфигурация Phase A
 
-Сохранить простое разделение ответственности:
-
-1. read-only загрузчик упорядоченных свечей из PostgreSQL;
-2. чистые функции индикаторов, breakout, swing, фильтров, SL и sizing;
-3. чистый event study над принятыми сигналами;
-4. детерминированное формирование CSV/JSON-отчётов;
-5. тонкий CLI orchestration.
-
-Research-код не обращается к Bybit и не зависит от HTTP-клиента. Setup не должен содержать SQL, а repository/loader — правила стратегии. Расчёты для одного symbol не должны зависеть от порядка обхода остальных symbols.
-
-Риск, цены, SL, количество и notional не проводить через binary float. Использовать `Decimal` либо другое решение с эквивалентной детерминированностью и явно покрыть это тестами. Новую библиотеку добавлять только при явной пользе для этого этапа; framework для backtest/technical analysis сейчас не нужен.
-
-## 2. Версионируемая конфигурация baseline
-
-Добавить в `config/strategy.toml` отдельную секцию исследования breakout и расширить строгий loader. Имена могут следовать существующему стилю проекта, но должны однозначно представлять такие значения:
+Добавить отдельную секцию без изменения `[research.breakout]`:
 
 ```toml
-[research.breakout]
-breakout_lookback_bars = 20
-ema_fast_period = 50
-ema_slow_period = 200
-atr_period = 14
-swing_left_bars = 2
-swing_right_bars = 2
-swing_search_bars = 40
-atr_buffer = "0.25"
-min_stop_atr = "1.5"
-max_stop_atr = "3"
-max_overextension_atr = "2.5"
-expected_reward_lookback_bars = 540
-min_expected_reward_r = "1"
-event_horizon_bars = 84
-horizon_bars = [6, 18, 42, 84]
-oos_start_utc = "2025-12-01T00:00:00Z"
+[research.simulation]
+taker_fee_rate = "0.00055"
+slippage_rate = "0.0005"
+trailing_activation_r = "1.5"
+trailing_atr_multipliers = ["2", "2.5", "3"]
+position_review_bars = 84
 ```
 
-Quoted decimal parameters загружать как конечные положительные `Decimal`. Проверить целочисленные периоды, порядок `ema_fast < ema_slow`, `min_stop_atr < max_stop_atr`, строго возрастающие horizons и равенство максимального horizon значению `event_horizon_bars`. `oos_start_utc` должен быть timezone-aware UTC и лежать на `4H` grid. Не добавлять скрытые defaults, отличающиеся от версионируемого TOML.
+Требования к loader:
 
-Эти числа — гипотеза, а не оптимальные параметры. CLI Этапа 1 не принимает overrides отдельных параметров.
+- все дробные значения — quoted finite nonnegative/positive `Decimal` по смыслу;
+- activation и trailing multipliers строго положительны;
+- multipliers уникальны и строго возрастают;
+- `position_review_bars` — положительный integer и в baseline равен `84`;
+- неизвестные поля отклоняются;
+- CLI не принимает overrides этих параметров.
 
-## 3. Входные данные и out-of-sample
+`0.055%` — baseline taker fee для non-VIP Bybit perpetual/futures на дату решения. Фактический account/region rate может отличаться, поэтому README должен требовать сверку `My Fee Rate` перед paper/live. `0.05%` slippage на fill — исследовательская гипотеза, а не измеренное значение. Не подбирать fees/slippage по результатам.
 
-Перед исследованием запустить существующую read-only validation для выбранных symbols. При любой ошибке данных завершиться с exit code `1` до создания итоговых отчётов.
+## 2. Повторное использование Stage 1
 
-Загрузить свечи в порядке `(symbol, open_time)` и дополнительно защититься от:
+Не копировать detector и risk rules. Получать accepted IS candidates через существующий причинный `BreakoutStudy` или аккуратно выделенный общий API так, чтобы:
 
-- отсутствующего configured instrument;
-- не-`4H` данных;
-- нестрогого порядка, дубликатов или gaps;
-- незакрытой свечи;
-- недостаточной истории для warm-up или разделения IS/OOS.
+- канонические Stage 1 SHA-256 и counts не изменились;
+- signal, structural SL и `ATR[t]` были теми же;
+- rejected candidates в simulator не попадали;
+- OOS candles не влияли на IS signals или results;
+- для simulation path после сигнала были доступны все IS candles до cutoff, а не только первые `84` bars event study.
 
-Одна календарная граница `2025-12-01T00:00:00Z` применяется ко всем symbols:
+Если для этого требуется небольшой refactor Stage 1, сохранить полную обратную совместимость и доказать тестами byte-identical Stage 1 reports.
 
-- `open_time < oos_start` — in-sample;
-- `open_time >= oos_start` — закрытый out-of-sample;
-- signal event включается в метрики, только если все `84` будущие свечи после `t` существуют, непрерывны и имеют `open_time < oos_start`;
-- OOS разрешено описывать только диапазоном и количеством строк. Нельзя формировать для него сигналы, MFE/MAE, barrier outcomes или horizon returns.
+## 3. Entry и initial risk
 
-Если для symbol нет достаточного IS или OOS-фрагмента, это не исправляется изменением cutoff: команда должна дать безопасную диагностическую ошибку.
+Signal формируется на close свечи `t`. Виртуальный вход выполняется на open следующей непрерывной свечи `t+1`.
 
-## 4. Точные правила baseline
+Adverse entry fill:
 
-### Индикаторы
+- Long: `entry_fill = next_open × (1 + slippage_rate)`;
+- Short: `entry_fill = next_open × (1 - slippage_rate)`.
 
-- `TR[t] = max(high-low, abs(high-prev_close), abs(low-prev_close))`; для первой свечи используется `high-low`.
-- `ATR(14)` — Wilder ATR: первое значение после warm-up равно среднему первых `14` TR, далее применяется рекуррентная формула Wilder.
-- `EMA(p)` начинается с SMA первых `p` close, затем использует `alpha = 2 / (p + 1)`.
-- На свече `t` допустимы OHLC самой закрытой свечи `t`, но не данные более поздних свечей.
+Structural SL остаётся уровнем, рассчитанным Stage 1 на `t`; не перестраивать swing и не передвигать SL из-за gap.
 
-Warm-up строки без всех необходимых значений не являются сигналами и учитываются отдельным техническим счётчиком, а не как торговые отказы.
+До открытия:
 
-### Breakout и trend filter
+- Long next open или adverse fill на/ниже SL → `GAP_THROUGH_STOP`, сделка не открывается;
+- Short next open или adverse fill на/выше SL → `GAP_THROUGH_STOP`;
+- отсутствующая/непрерывно недоступная next candle → явная data error, не сделка.
 
-Long breakout на `t`:
+Для открытой сделки:
 
 ```text
-close[t] > max(high[t-20 : t])
+risk_usdt = capital_usdt × risk_per_trade = 25.3125
+initial_risk_per_unit = abs(entry_fill - structural_stop)
+quantity = risk_usdt / initial_risk_per_unit
+entry_notional = quantity × entry_fill
+entry_fee = entry_notional × taker_fee_rate
 ```
 
-Short breakout:
+Не округлять quantity по lot size и не выбирать leverage. Gross loss при normal fill structural SL до расходов равен `25.3125 USDT`; net realized loss после slippage/fees может быть хуже и должен быть честно отражён.
+
+## 4. Exit fill, fees и realized R
+
+Для stop, действовавшего до начала свечи:
+
+- Long trigger: `low <= active_stop`;
+- Short trigger: `high >= active_stop`.
+
+Base stop fill при gap:
+
+- Long: если candle open ниже stop, использовать open, иначе stop;
+- Short: если candle open выше stop, использовать open, иначе stop.
+
+Затем применить adverse exit slippage:
+
+- Long exit fill: `base_fill × (1 - slippage_rate)`;
+- Short exit fill: `base_fill × (1 + slippage_rate)`.
+
+Каждый выход платит:
 
 ```text
-close[t] < min(low[t-20 : t])
+exit_fee = quantity × exit_fill × taker_fee_rate
 ```
 
-Текущая свеча не входит в окно breakout.
-
-Trend filter для Long: `EMA50[t] > EMA200[t]` и `close[t] > EMA200[t]`. Для Short оба сравнения зеркальны. Breakout, не прошедший trend filter, сохраняется в отчёте отказов с кодом `TREND_FILTER`.
-
-Не вводить cooldown и не подавлять пересекающиеся сигналы: Этап 1 изучает setup events, а не портфель сделок. Этот факт явно указать в отчёте и README.
-
-### Подтверждённый swing и Stop Loss
-
-Swing low в индексе `j` подтверждён, если его `low` строго меньше low каждой из двух свечей слева и двух свечей справа. Swing high определяется зеркально строгим сравнением. На сигнале `t` допустим только swing с `j + swing_right_bars <= t`.
-
-В пределах последних `40` свечей найти самый поздний подтверждённый swing low для Long либо swing high для Short. Если его нет — `NO_CONFIRMED_SWING`.
-
-При `entry = close[t]` и `atr = ATR14[t]`:
-
-- Long: `stop = swing_low - 0.25 * atr`;
-- Short: `stop = swing_high + 0.25 * atr`;
-- `R = abs(entry - stop)`.
-
-Stop обязан находиться с правильной стороны entry, а `R / atr` — включительно в диапазоне `[1.5, 3]`. Использовать стабильные причины `STOP_WRONG_SIDE`, `STOP_TOO_CLOSE`, `STOP_TOO_FAR`. Нулевой/non-finite ATR или `R` является явной ошибкой расчёта, а не сигналом.
-
-### Overextension
-
-Вычислить `abs(entry - EMA50[t]) / ATR14[t]`. Значение строго больше `2.5` отклоняет breakout с кодом `OVEREXTENDED`. Граничное значение `2.5` допускается.
-
-### Ожидаемый потенциал
-
-Использовать простой proxy сильного исторического уровня, не выдавая его за доказанную модель:
-
-- Long: максимум high предыдущих `540` свечей, без свечи `t`;
-- Short: минимум low предыдущих `540` свечей, без свечи `t`.
-
-Если Long entry уже строго выше исторического максимума либо Short entry строго ниже исторического минимума, считать, что известного противоположного уровня в окне нет, и пропустить veto с явным значением `OPEN_BEYOND_LOOKBACK`.
-
-Иначе вычислить расстояние до уровня в единицах `R`. Требуется значение строго больше `1`; значение `<= 1` отклоняется с кодом `INSUFFICIENT_EXPECTED_ROOM`. Недостаток `540` предыдущих свечей относится к warm-up, а не заменяется укороченным окном.
-
-### Размер позиции
-
-Для принятого события:
+Net PnL:
 
 ```text
-risk_usdt = capital_usdt * risk_per_trade = 25.3125
-quantity = risk_usdt / R
-notional_usdt = quantity * entry
+Long  = quantity × (exit_fill - entry_fill) - entry_fee - exit_fee
+Short = quantity × (entry_fill - exit_fill) - entry_fee - exit_fee
+realized_r = net_pnl_usdt / 25.3125
 ```
 
-Не округлять quantity по биржевому lot size, не выбирать плечо и не проверять margin/liquidation: этих metadata и правил ещё нет. Значения являются исследовательскими и должны быть явно названы theoretical/planned.
+Нельзя ограничивать stop fill самим stop при неблагоприятном gap и нельзя считать fees только один раз.
 
-Если к одному breakout применимы несколько отказов, сохранить все вычислимые reason codes в стабильном порядке. Отсутствие breakout не является торговым отказом на каждой обычной свече и не должно раздувать detailed report.
+## 5. Conservative trailing state machine
 
-## 5. Event study
+Для каждой сделки независимо прогнать все три distances: `2`, `2.5`, `3 × ATR[t]`. `ATR[t]` фиксирован на весь lifecycle; динамический ATR trailing сейчас запрещён.
 
-Для принятого сигнала использовать следующие `84` закрытые `4H` свечи, начиная с `t+1`.
+Состояния как минимум:
 
-Для Long:
+- `PENDING_ENTRY`;
+- `INITIAL_STOP_ACTIVE`;
+- `TRAILING_ACTIVE`;
+- `CLOSED_INITIAL_STOP`;
+- `CLOSED_TRAILING_STOP`;
+- `OPEN_AT_PARTITION_BOUNDARY`;
+- `SKIPPED_GAP_THROUGH_STOP`.
 
-- `MFE_R = (max(future_high) - entry) / R`;
-- `MAE_R = (entry - min(future_low)) / R`.
+Правила обработки каждой свечи после entry:
 
-Для Short формулы зеркальны. `MAE_R` выводится как неотрицательная величина adverse excursion; если весь путь был благоприятным, минимум ограничить нулём. Аналогично `MFE_R` не должен быть отрицательным.
+1. Stop, перенесённый с предыдущей свечи, проверяется первым по OHLC текущей свечи.
+2. Если stop сработал, выполнить exit и больше не использовать high/low этой свечи для activation/ratchet.
+3. Если stop не сработал, после завершения свечи обновить favorable extreme: maximum high для Long, minimum low для Short.
+4. Если favorable extreme впервые достиг `+1.5R`, trailing активируется только для следующей свечи.
+5. Если trailing уже активен, новый ratchet, вычисленный по завершённой свече, также действует только со следующей свечи.
+6. Stop никогда не двигается в сторону увеличения риска.
 
-Определить отдельно:
+Этот порядок означает: если старая stop-граница и activation/новый trailing могли быть затронуты одной OHLC-свечой, сначала действует только старая граница. Внутрисвечной путь не угадывается.
 
-- что произошло первым между `+1R` и `-1R`;
-- что произошло первым между `+2R` и `-1R`.
+### Breakeven после расходов
 
-Допустимые outcome: `TARGET_FIRST`, `STOP_FIRST`, `AMBIGUOUS`, `NEITHER`. Если обе границы впервые затронуты одной свечой, использовать `AMBIGUOUS`; не предполагать внутрисвечной путь по OHLC.
+После activation новый stop должен гарантировать не хуже расчётного net breakeven при normal non-gap exit с настроенными fee/slippage.
 
-Для horizons `6/18/42/84` bars записать close-return в единицах `R`:
+Использовать точные trigger-уровни:
 
 ```text
-direction * (close[t + horizon] - entry) / R
+Long BE trigger  = entry_fill × (1 + fee) / ((1 - fee) × (1 - slippage))
+Short BE trigger = entry_fill × (1 - fee) / ((1 + fee) × (1 + slippage))
 ```
 
-где `direction = +1` для Long и `-1` для Short. Комиссии, funding и slippage не вычитать. Не превращать эти события в сделки, не блокировать пересечения и не строить equity curve.
+Trailing candidate:
 
-## 6. Отчёты
+```text
+Long  = favorable_high - multiplier × ATR[t]
+Short = favorable_low  + multiplier × ATR[t]
+```
 
-Добавить команду:
+Следующий active stop:
+
+- Long: максимум из предыдущего stop, Long BE trigger и trailing candidate;
+- Short: минимум из предыдущего stop, Short BE trigger и trailing candidate.
+
+Проверить тестом, что normal fill BE-trigger даёт `net_pnl_usdt >= 0` с точностью Decimal и что stop монотонен.
+
+## 6. Position review и граница partition
+
+После `84` полностью прошедших bars от entry записать событие `POSITION_REVIEW_DUE`, но не закрывать позицию только по времени. Симуляция продолжается с тем же state до stop либо конца разрешённого partition.
+
+Если stop не сработал до IS cutoff:
+
+- outcome = `OPEN_AT_PARTITION_BOUNDARY`;
+- это не торговый exit;
+- отдельно рассчитать boundary mark по последнему IS close с adverse exit slippage и предполагаемой exit fee;
+- сохранить `marked_net_pnl_usdt` и `marked_r`, не смешивая их с realized closed-trade metrics.
+
+Ни одна цена с `open_time >= 2025-12-01T00:00:00Z` не может закрывать, активировать или переоценивать IS trade.
+
+## 7. Equity curve и drawdown Phase A
+
+Из-за отсутствия Portfolio Selector строить явно названную `independent-event cohort curve`, а не выдавать её за исполнимую portfolio equity.
+
+Для каждого direction/multiplier и combined-view:
+
+- начальный расчётный equity `3375 USDT`;
+- fixed risk `25.3125 USDT`, без compounding;
+- closed event добавляет net PnL в момент exit;
+- open-at-boundary event добавляет отдельный marked PnL только в финальной boundary snapshot серии;
+- события сортируются по `(resolution_time, symbol, signal_time)`;
+- overlapping events не подавляются и margin не проверяется.
+
+Рассчитать:
+
+- final realized equity и final marked equity;
+- realized/marked peak-to-trough drawdown в USDT и процентах от соответствующего running peak;
+- curve points, позволяющие независимо пересчитать drawdown.
+
+Эта кривая нужна только для сравнения вариантов. Настоящие ограничения максимум трёх позиций, clusters и available risk относятся к Этапу 4.
+
+## 8. IS-метрики и сравнение вариантов
+
+Для каждого `direction × trailing multiplier` вывести минимум:
+
+- accepted signals;
+- opened trades и `GAP_THROUGH_STOP` skips;
+- initial-stop exits, trailing-stop exits и open-at-boundary count;
+- position-review count;
+- gross PnL, entry fees, exit fees, estimated slippage cost и net PnL;
+- mean/median realized R только для closed trades;
+- win rate и profit factor после costs;
+- mean/median marked R отдельно для boundary-open;
+- final realized/marked equity;
+- max realized/marked drawdown USDT/%;
+- median holding bars для closed trades.
+
+Сформировать combined-view, но не смешивать Long/Short при выборе. Не выбирать «победителя» автоматически и не создавать frozen `selection.json`: пользователь должен увидеть таблицу IS и отдельно решить:
+
+- допускать ли Long, Short или оба направления;
+- какой один trailing multiplier закрепить для каждого допущенного направления;
+- достаточно ли результата для единственного OOS.
+
+Не менять setup, activation, fees или slippage после просмотра сравнения.
+
+## 9. CLI и артефакты Phase A
+
+Добавить read-only команду уровня:
 
 ```shell
-trading-strategy research breakout-study --output-dir artifacts/stage1
+trading-strategy research simulate-breakout \
+  --partition in-sample \
+  --output-dir artifacts/stage2/is
 ```
 
-Поддержать существующие `--config` и опциональный `--symbol`. Без `--symbol` анализируется весь configured universe. Команда не обращается к сети.
+Поддержать `--config` и опциональный `--symbol` для диагностического запуска. Каноническое сравнение выполняется для полного configured universe.
 
-В output directory атомарно сформировать как минимум:
+На этой фазе CLI обязан принимать только `--partition in-sample`. Значение `out-of-sample`, скрытый flag или автоматический второй запуск должны завершаться usage/config error без расчёта OOS performance.
 
-- `long_events.csv` — принятые Long events и все индивидуальные метрики;
-- `short_events.csv` — принятые Short events;
-- `rejections.csv` — только breakout-кандидаты, отклонённые фильтрами, с direction и reason codes;
-- `summary.json` — отдельные агрегаты Long и Short, в целом и по symbol;
-- `manifest.json` — schema version, точный snapshot параметров, symbols, row counts/ranges IS и OOS, cutoff и предупреждение, что OOS performance sealed.
+Атомарно создать как минимум:
 
-Индивидуальная event-строка должна позволять независимо проверить signal time, entry, swing, stop, ATR, `R`, stop distance в ATR, overextension, expected-room proxy, theoretical quantity/notional, MFE/MAE, оба barrier outcome и четыре horizon returns.
+- `trades_long_2.csv`, `trades_long_2_5.csv`, `trades_long_3.csv`;
+- `trades_short_2.csv`, `trades_short_2_5.csv`, `trades_short_3.csv`;
+- `curves.csv` — проверяемые cohort curve points;
+- `comparison.json` — полные отдельные и combined IS-метрики;
+- `manifest.json` — exact config, Stage 1 rule/schema version, IS/OOS counts/ranges, `partition=IN_SAMPLE`, предупреждения об independent events, excluded funding и sealed OOS.
 
-Для каждого направления aggregate report должен содержать минимум:
+Trade row должен позволять пересчитать entry, initial SL/risk, quantity, fees, каждый state transition, activation, final active stop, exit/mark, gross/net PnL, realized/marked R и holding bars. State transitions можно хранить как стабильный JSON field либо отдельным детерминированным CSV, если это делает проверку проще.
 
-- количество breakout candidates, accepted events и rejection counts по reason code;
-- counts/rates четырёх barrier outcomes для `1R` и `2R`;
-- медиану MFE_R и MAE_R;
-- для каждого horizon количество, mean, median и долю положительных R-return;
-- те же базовые counts по каждому symbol.
+Повтор на неизменных DB/config должен дать byte-identical файлы. Не включать wall-clock timestamp и абсолютные пути. Ошибка не должна оставлять частично новый набор.
 
-CSV сортировать по `symbol, signal_time`; JSON формировать со стабильным порядком ключей. В файлы не включать wall-clock timestamp, абсолютные пути и другие меняющиеся без причины значения. Два запуска на неизменной БД и конфигурации должны создавать byte-identical отчёты. Старые файлы заданного output directory можно безопасно заменить только после успешного завершения расчёта; при ошибке не оставлять набор, выглядящий как полный новый отчёт.
+Console output показывает только IS counts/metrics и факт `OOS SEALED — NOT RUN`. Exit codes сохраняют соглашение `0/1/2`.
 
-Console output должен кратко показать IS range, OOS cutoff/counts, Long/Short candidate/accepted/rejected counts и пути файлов. Он не должен выводить OOS performance.
+Канонические Stage 2 Phase A artifacts до архитектурной приёмки не коммитить; перечислить их paths и SHA-256 в `summary.md`.
 
-Exit codes:
+## 10. Тесты
 
-- `0` — validation и исследование успешно завершены, даже если baseline оказался слабым;
-- `1` — конфигурация, данные, БД или расчёт не позволяют получить корректный отчёт;
-- `2` — стандартная ошибка синтаксиса `argparse`.
+Добавить unit-тесты без сети:
 
-Нулевое число accepted events при наличии корректного исследования не маскировать: явно отразить в summary и `summary.md`; это исследовательский результат, а не повод менять параметры.
+- strict simulation config и Decimal validation;
+- next-bar-open causal entry и Long/Short adverse slippage;
+- gap-through-SL до entry;
+- fixed-risk quantity от actual fill до неизменного structural SL;
+- fees на entry и exit и точный net realized R;
+- adverse gap stop fill хуже trigger;
+- existing stop имеет приоритет перед same-candle activation/ratchet;
+- trailing становится активным только на следующей свече;
+- Long/Short symmetry;
+- BE formulas действительно покрывают configured fees/slippage;
+- stop monotonicity;
+- три fixed ATR variants используют один `ATR[t]`;
+- position review не закрывает trade;
+- boundary-open mark отделён от realized exit;
+- IS trade никогда не использует OOS candle;
+- независимая cohort curve и drawdown на известной последовательности;
+- repeat reports byte-identical и atomic rollback;
+- CLI отклоняет OOS partition до gate;
+- изменение sealed OOS values не меняет ни одного Phase A artifact;
+- Stage 1 reports остаются byte-identical текущим каноническим SHA-256.
 
-## 7. Тесты
+Добавить PostgreSQL integration test полного Phase A service на отдельной test database и сравнить все `instruments`/`candles` до/после. Standard suite не обращается к Bybit и не читает performance рабочей OOS.
 
-Добавить соразмерные unit-тесты без сети:
+## 11. Реальная проверка Phase A
 
-- строгая загрузка всех новых config-полей и их граничные ошибки;
-- известные короткие последовательности для EMA и Wilder ATR;
-- breakout использует только предыдущие свечи;
-- изменение данных после `t` не меняет факт сигнала, фильтры, SL и sizing на `t`;
-- Long/Short symmetry на зеркальном synthetic dataset;
-- swing не используется до подтверждения правыми свечами;
-- границы `1.5/3 ATR`, `2.5 ATR` и строгое `>1R`;
-- точный fixed-risk sizing без binary-float drift;
-- MFE/MAE и horizons для обоих направлений;
-- `TARGET_FIRST`, `STOP_FIRST`, `AMBIGUOUS`, `NEITHER`;
-- событие, чей horizon пересекает OOS cutoff, не попадает в performance;
-- OOS-свечи не влияют на IS signals/aggregates;
-- стабильный порядок и byte-identical report при повторе;
-- CLI selection, exit codes и отсутствие сетевого клиента.
+На рабочей PostgreSQL `localhost:5433`:
 
-Добавить PostgreSQL integration-тест read-only пути на отдельной тестовой базе: валидный fixture проходит loader/study, порядок строк детерминирован, а количество/содержимое `instruments` и `candles` после команды не меняется. Не очищать рабочую базу.
+1. выполнить существующий `market-data validate`;
+2. подтвердить текущие Stage 1 SHA-256;
+3. снять counts/content digest рабочих `instruments` и `candles`;
+4. дважды выполнить полный IS simulation в отдельный output directory;
+5. подтвердить byte-identical SHA-256;
+6. вручную пересчитать минимум одну Long и одну Short сделку, включая fees, slippage, activation, stop и PnL;
+7. проверить manifest/console на `OOS SEALED — NOT RUN` и отсутствие OOS metrics/signals;
+8. повторить DB counts/content digest и подтвердить отсутствие изменений;
+9. привести компактную сравнительную IS-таблицу `direction × multiplier`.
 
-Существующие `102` теста Этапа 0 должны продолжить проходить. Standard suite не обращается к Bybit.
+Слабый результат не исправлять сменой параметров. Нулевой/отрицательный результат является допустимым исследовательским исходом и может означать отказ от OOS или всей гипотезы.
 
-## 8. Реальная приёмочная проверка
+## 12. Gate и будущая Phase B
 
-На рабочей локальной базе с портом `5433`:
+После Phase A разработческий чат останавливается. В `summary.md` он должен явно написать: `OOS НЕ ЗАПУСКАЛСЯ`.
 
-1. проверить `market-data validate`;
-2. выполнить breakout study для всех 12 symbols в `artifacts/stage1`;
-3. повторить команду без изменения БД/конфигурации и сравнить checksums всех пяти файлов;
-4. проверить, что manifest показывает fixed cutoff и не содержит OOS performance;
-5. вручную проверить минимум по одному принятому или отклонённому Long и Short candidate против исходных свечей;
-6. привести компактные Long/Short counts и основные IS-метрики, не раскрывая OOS;
-7. подтвердить, что рабочая БД не изменена.
+Только после прямого подтверждения пользователя архитектурный чат уточнит эту же stage-инструкцию:
 
-Слабые, неоднозначные или нулевые результаты baseline не исправлять подбором параметров. Их нужно честно записать: решение о переходе к Этапу 2 после архитектурной приёмки принимает пользователь.
+1. зафиксирует допустимые directions и один multiplier для каждого;
+2. создаст проверяемый frozen selection с hashes кода/config/IS artifacts;
+3. разрешит отдельную one-time OOS-команду;
+4. запретит любые изменения модели после раскрытия OOS;
+5. определит критерий решения о переходе к paper operation.
 
-## 9. Документация
+Если после OOS обнаружится дефект методики, результат помечается invalid, а новый OOS нельзя выбирать молча — потребуется отдельное решение и новый untouched период.
+
+## Документация
 
 Обновить README:
 
-- формулу baseline человеческим языком;
-- точную команду и файлы отчёта;
-- семантику signal close и будущего пути с `t+1`;
-- fixed IS/OOS boundary и запрет просмотра OOS performance;
-- смысл MFE, MAE, `R` и `AMBIGUOUS`;
-- факт отсутствия costs, execution и portfolio simulation;
-- предупреждение, что параметры — непроверенная гипотеза, а не торговая рекомендация.
+- next-bar-open и adverse fill semantics;
+- формулы fees/slippage/net PnL/R;
+- conservative OHLC order;
+- trailing activation/ratchet и fixed `ATR[t]`;
+- position review без time exit;
+- отличие realized от boundary mark;
+- ограничения independent-event curve;
+- исключение funding, leverage, margin, liquidation и portfolio constraints;
+- команду Phase A и OOS gate;
+- ссылку на официальный Bybit fee source и требование проверить реальный account rate.
 
-Если реализация выявит новое существенное архитектурное или продуктово-риск решение, не принимать его молча: реализовать только безопасную обратимую часть и зафиксировать вопрос в `summary.md`.
+Принятые решения не менять молча. Существенный новый вопрос фиксировать в `summary.md` и останавливать только затронутую часть.
 
 ## Что не делать
 
-- Не менять принятую схему Market Data и существующую migration.
-- Не записывать research results в PostgreSQL.
-- Не обращаться к Bybit из research-команды.
-- Не использовать OOS performance ни в коде отчёта, ни в ручной проверке Этапа 1.
-- Не подбирать и не сравнивать параметры, не добавлять score или ML.
-- Не добавлять pullback, momentum, ADX, RSI, MACD, Relative Volume, funding, OI или BTC context.
-- Не строить backtest, position lifecycle, equity curve, trailing или portfolio selector.
-- Не учитывать комиссии, slippage, funding, leverage, margin и liquidation.
-- Не добавлять scheduler, Telegram, WebSocket, server или торговый API.
-- Не превращать плохие данные или ошибку расчёта в сигнал.
-- Не изменять отметки в `plan.md` и не выполнять commit/push без отдельного указания пользователя.
+- Не запускать и не публиковать OOS signals/performance.
+- Не менять Stage 1 baseline, accepted events или canonical reports.
+- Не подбирать breakout/filter/SL/activation/fee/slippage параметры.
+- Не добавлять funding/OI, dynamic ATR, pullback, score или ML.
+- Не моделировать leverage, margin, liquidation и lot-size rounding.
+- Не подавлять overlapping events и не реализовывать Portfolio Selector.
+- Не добавлять Telegram, scheduler, live/paper positions или торговый API.
+- Не писать simulation results в PostgreSQL и не менять schema/migrations.
+- Не изменять `plan.md`, не отмечать весь Этап 2 завершённым и не выполнять commit/push без отдельного указания пользователя.
 
-## Критерии приёмки Этапа 1
+## Критерии готовности Phase A
 
-- Один baseline полностью определяется versioned config и повторяется без скрытых параметров.
-- Signal/filter/SL/sizing на `t` не зависят от будущих данных.
-- Long и Short реализованы зеркально и отчётность не смешивает их результаты.
-- Каждый breakout либо принят, либо имеет стабильные причины отказа.
-- Fixed-risk sizing и structural SL детерминированы.
-- Event study корректно считает MFE, MAE, оба barrier outcome и `1/3/7/14` day R-returns.
-- Same-candle порядок не угадывается и помечается `AMBIGUOUS`.
-- OOS с `2025-12-01T00:00:00Z` остаётся sealed, а IS event не пересекает cutoff.
-- Повторный реальный запуск создаёт byte-identical CSV/JSON.
-- Research-команда не меняет БД и не использует сеть.
-- Все unit/integration/static проверки проходят, существующий Stage 0 не сломан.
-- README и `summary.md` отражают точные правила, результаты и ограничения.
-- Отчёт достаточен для отдельного решения пользователя о переходе к Этапу 2; положительный результат стратегии не является условием технической приёмки.
+- Все Stage 1 regressions и canonical hashes сохранены.
+- Next-bar entry, initial stop, costs и fixed-risk sizing однозначны и симметричны.
+- Conservative state machine не использует неизвестный intrabar order.
+- Три trailing variants воспроизводимо сравниваются только на IS.
+- Realized и boundary-marked результаты разделены.
+- Independent-event curve и drawdown явно не выдаются за portfolio simulation.
+- Phase A reports byte-identical при повторе и достаточны для пользовательского выбора.
+- OOS performance не рассчитывалась, не публиковалась и не повлияла на Phase A.
+- Research path не использует сеть и не меняет рабочую БД.
+- Все unit/integration/static проверки и реальная приёмочная проверка проходят.
+- README и `summary.md` точно отражают формулы, результаты и ограничения.
 
-## Перед завершением
+Эти критерии означают готовность к пользовательскому gate, но не завершение всего Этапа 2. Пункты `один раз проверить frozen model на OOS` и общий критерий выхода остаются невыполненными до Phase B.
+
+## Перед завершением текущего разработческого чата
 
 Разработческий чат обязан:
 
 1. показать итоговый `git status`;
-2. перечислить выполненные проверки и точные результаты;
-3. привести checksums повторных report files;
-4. привести компактные IS counts/метрики отдельно для Long и Short без OOS performance;
-5. полностью перезаписать корневой `summary.md` по формату `AGENTS.md`;
-6. перечислить все пункты Этапа 1, которые считает кандидатами на выполнение;
-7. явно перечислить долги, отклонения и вопросы;
-8. не изменять `plan.md` и не выполнять commit/push без отдельного указания пользователя.
+2. перечислить точные автоматические и реальные проверки;
+3. привести SHA-256 двух Phase A запусков;
+4. привести компактное сравнение IS отдельно для Long/Short и трёх multipliers;
+5. подтвердить Stage 1 canonical SHA-256 и неизменность рабочей БД;
+6. явно написать `OOS НЕ ЗАПУСКАЛСЯ`;
+7. полностью перезаписать `summary.md` по формату `AGENTS.md`;
+8. перечислить кандидаты Phase A и всё, что остаётся до завершения Этапа 2;
+9. не менять `plan.md` и не выполнять commit/push.

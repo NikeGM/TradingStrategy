@@ -1,11 +1,12 @@
 # TradingStrategy
 
-Проект содержит воспроизводимый контур Market Data для закрытых `4H` свечей:
+Проект содержит воспроизводимый контур Market Data и один read-only event study для
+закрытых `4H` свечей:
 
-`Bybit V5 public REST → domain models → sync service → repositories → PostgreSQL`.
+`Bybit V5 public REST → PostgreSQL → validation → breakout study → CSV/JSON`.
 
-Клиент не использует API key/secret. Система не имеет торгового доступа к Bybit и пока не
-содержит setup, индикаторы, backtest или другую торговую логику.
+Клиент не использует API key/secret. Система не имеет торгового доступа к Bybit. Breakout
+study не является backtest, не моделирует сделки и никогда не обращается к сети.
 
 ## Требования
 
@@ -43,8 +44,11 @@ DATABASE_URL=postgresql+psycopg://test:test@localhost:5433/trading_strategy
 
 Версионируемая конфигурация находится в `config/strategy.toml`. Она содержит расчётный
 капитал, фиксированные risk-параметры, максимум открытых позиций, `4H`, глубину истории и
-статический universe из 12 USDT perpetual-инструментов. Точные денежные значения и доли
-записаны как TOML-строки и загружаются в `Decimal`, без промежуточного binary float.
+статический universe из 12 USDT perpetual-инструментов. Секция `[research.breakout]`
+фиксирует единственный baseline Этапа 1: окна breakout/EMA/ATR/swing, ATR-буфер и границы SL,
+overextension, expected-room proxy, горизонты event study и календарный OOS cutoff. Точные
+денежные значения, доли и дробные параметры записаны как TOML-строки и загружаются в
+`Decimal`, без промежуточного binary float.
 
 Loader строго поддерживает только `exchange = "bybit"`, `category = "linear"` и
 `timeframe = "4H"`. Конфигурация стратегии не читается из environment и не меняет universe
@@ -114,6 +118,8 @@ ruff check .
 задан, PostgreSQL integration-тесты будут пропущены с явным сообщением. Repository/validator
 integration-тесты аналогично используют отдельную временную базу
 `trading_strategy_stage0_test`; рабочие таблицы они не очищают.
+В этой же отдельной базе integration-тест research service проверяет полный read-only путь
+и сравнивает все строки `instruments`/`candles` до и после команды.
 
 ## Команды Market Data
 
@@ -159,6 +165,73 @@ Exit codes обеих команд:
 - `2` — ошибка синтаксиса аргументов `argparse`.
 
 Ожидаемые ошибки выводятся без traceback, `DATABASE_URL`, пароля и полного ответа API.
+
+## Breakout event study — Этап 1
+
+После успешного `market-data validate` запустить исследование всего configured universe:
+
+```shell
+trading-strategy research breakout-study --output-dir artifacts/stage1
+```
+
+Команда также принимает общий `--config PATH` и опциональный `--symbol SYMBOL`. Она читает
+только локальную PostgreSQL, сначала повторяет Market Data validation и при любой ошибке
+завершается с exit code `1` до замены отчётов. Bybit client и сеть в research-контуре не
+используются.
+
+### Зафиксированный baseline
+
+На закрытии свечи `t` Long breakout означает, что `close[t]` строго выше максимального high
+только предыдущих 20 свечей. Для Short правило зеркально. Текущая свеча не входит в окно.
+Trend filter требует для Long `EMA50[t] > EMA200[t]` и `close[t] > EMA200[t]`; Short использует
+обратные сравнения. EMA начинается с SMA, `ATR(14)` считается по формуле Wilder.
+
+Последний swing low/high ищется в пределах 40 свечей и может использоваться только после
+двух правых подтверждающих свечей. SL ставится за swing с буфером `0.25 ATR`; допустимо
+включительно `1.5–3 ATR` от entry. Overextension свыше `2.5 ATR` от EMA50 отклоняется.
+Expected-room proxy — противоположный экстремум предыдущих 540 свечей: известный запас
+должен быть строго больше `1R`; если entry уже пробил экстремум всего окна, veto пропускается
+с явным `OPEN_BEYOND_LOOKBACK`.
+
+`R` — абсолютное расстояние от `entry = close[t]` до structural SL. Planned theoretical
+quantity равен `25.3125 USDT / R`, notional — `quantity × entry`; lot size, плечо, margin и
+liquidation не моделируются. Если применимы несколько отказов, они сохраняются вместе в
+стабильном порядке. Обычная свеча без breakout не превращается в `NO TRADE`. Cooldown и
+подавление пересекающихся events отсутствуют: исследуются setup events, а не портфель.
+
+### Event study и sealed OOS
+
+Будущий путь принятого события всегда начинается со свечи `t+1` и содержит ровно 84 закрытые
+`4H` свечи. Отчёт считает MFE (максимальное благоприятное движение), MAE (максимальное
+неблагоприятное движение), результат первого касания `+1R/-1R` и `+2R/-1R`, а также
+R-return по close через 6/18/42/84 bars (1/3/7/14 дней). Если target и stop впервые
+затронуты одной OHLC-свечой, outcome равен `AMBIGUOUS`: внутрисвечной порядок не угадывается.
+
+Единый период с `2025-12-01T00:00:00Z` полностью зарезервирован как out-of-sample. В Этапе 1
+manifest раскрывает только его диапазон и row count, а отдельное предупреждение подтверждает,
+что OOS performance sealed и не рассчитывалась.
+Сигнал включается в IS performance, только если весь 84-bar horizon непрерывен и завершается
+до cutoff. OOS-свечи не участвуют ни в сигналах, ни в агрегатах.
+
+Команда детерминированно и безопасно заменяет пять файлов только после успешного расчёта:
+
+- `long_events.csv` — принятые Long events и индивидуальные метрики;
+- `short_events.csv` — принятые Short events;
+- `rejections.csv` — только реальные breakout-кандидаты с reason codes;
+- `summary.json` — отдельные Long/Short агрегаты в целом и по symbol;
+- `manifest.json` — schema/config snapshot, IS/OOS ranges/counts и технические счётчики.
+
+Повторный запуск на неизменных БД и TOML создаёт byte-identical файлы. В них нет времени
+запуска или абсолютных путей. Нулевое число accepted events остаётся успешным результатом и
+не является поводом менять параметры.
+
+Baseline-параметры — заранее зафиксированная непроверенная гипотеза, а не оптимальные
+значения и не торговая рекомендация. Stage 1 не учитывает комиссии, funding, slippage,
+фактическое исполнение, trailing, одновременные позиции, portfolio limits, equity curve или
+drawdown; всё это относится к следующим этапам после отдельного решения.
+
+Exit codes research-команды: `0` — корректный отчёт (независимо от качества результата),
+`1` — configuration/data/database/calculation error, `2` — синтаксис `argparse`.
 
 ## Публичный клиент Bybit
 

@@ -1,0 +1,443 @@
+{
+  "directions": {
+    "LONG": {
+      "accepted_events": 148,
+      "barrier_1r": {
+        "AMBIGUOUS": {
+          "count": 0,
+          "rate": "0"
+        },
+        "NEITHER": {
+          "count": 1,
+          "rate": "0.006756756756756756756756756757"
+        },
+        "STOP_FIRST": {
+          "count": 78,
+          "rate": "0.527027027027027027027027027"
+        },
+        "TARGET_FIRST": {
+          "count": 69,
+          "rate": "0.4662162162162162162162162162"
+        }
+      },
+      "barrier_2r": {
+        "AMBIGUOUS": {
+          "count": 0,
+          "rate": "0"
+        },
+        "NEITHER": {
+          "count": 5,
+          "rate": "0.03378378378378378378378378378"
+        },
+        "STOP_FIRST": {
+          "count": 98,
+          "rate": "0.6621621621621621621621621622"
+        },
+        "TARGET_FIRST": {
+          "count": 45,
+          "rate": "0.3040540540540540540540540541"
+        }
+      },
+      "breakout_candidates": 2850,
+      "by_symbol": {
+        "ADAUSDT": {
+          "accepted_events": 6,
+          "breakout_candidates": 241,
+          "rejected_events": 235,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 30,
+            "OVEREXTENDED": 132,
+            "STOP_TOO_CLOSE": 1,
+            "STOP_TOO_FAR": 176,
+            "TREND_FILTER": 127
+          }
+        },
+        "AVAXUSDT": {
+          "accepted_events": 7,
+          "breakout_candidates": 258,
+          "rejected_events": 251,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 40,
+            "OVEREXTENDED": 159,
+            "STOP_TOO_CLOSE": 1,
+            "STOP_TOO_FAR": 193,
+            "TREND_FILTER": 123
+          }
+        },
+        "BCHUSDT": {
+          "accepted_events": 9,
+          "breakout_candidates": 205,
+          "rejected_events": 196,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 33,
+            "OVEREXTENDED": 113,
+            "STOP_TOO_CLOSE": 1,
+            "STOP_TOO_FAR": 143,
+            "TREND_FILTER": 108
+          }
+        },
+        "BNBUSDT": {
+          "accepted_events": 33,
+          "breakout_candidates": 263,
+          "rejected_events": 230,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 49,
+            "OVEREXTENDED": 159,
+            "STOP_TOO_CLOSE": 2,
+            "STOP_TOO_FAR": 178,
+            "TREND_FILTER": 63
+          }
+        },
+        "BTCUSDT": {
+          "accepted_events": 12,
+          "breakout_candidates": 230,
+          "rejected_events": 218,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 51,
+            "OVEREXTENDED": 152,
+            "STOP_TOO_FAR": 167,
+            "TREND_FILTER": 80
+          }
+        },
+        "DOGEUSDT": {
+          "accepted_events": 12,
+          "breakout_candidates": 220,
+          "rejected_events": 208,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 33,
+            "OVEREXTENDED": 130,
+            "STOP_TOO_FAR": 163,
+            "TREND_FILTER": 96
+          }
+        },
+        "DOTUSDT": {
+          "accepted_events": 7,
+          "breakout_candidates": 231,
+          "rejected_events": 224,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 29,
+            "OVEREXTENDED": 117,
+            "STOP_TOO_FAR": 170,
+            "TREND_FILTER": 139
+          }
+        },
+        "ETHUSDT": {
+          "accepted_events": 10,
+          "breakout_candidates": 242,
+          "rejected_events": 232,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 43,
+            "OVEREXTENDED": 150,
+            "STOP_TOO_CLOSE": 2,
+            "STOP_TOO_FAR": 173,
+            "TREND_FILTER": 97
+          }
+        },
+        "LINKUSDT": {
+          "accepted_events": 15,
+          "breakout_candidates": 259,
+          "rejected_events": 244,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 30,
+            "OVEREXTENDED": 142,
+            "STOP_TOO_CLOSE": 3,
+            "STOP_TOO_FAR": 201,
+            "TREND_FILTER": 136
+          }
+        },
+        "LTCUSDT": {
+          "accepted_events": 17,
+          "breakout_candidates": 238,
+          "rejected_events": 221,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 35,
+            "OVEREXTENDED": 119,
+            "STOP_TOO_CLOSE": 1,
+            "STOP_TOO_FAR": 151,
+            "TREND_FILTER": 125
+          }
+        },
+        "SOLUSDT": {
+          "accepted_events": 9,
+          "breakout_candidates": 264,
+          "rejected_events": 255,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 38,
+            "OVEREXTENDED": 169,
+            "STOP_TOO_CLOSE": 2,
+            "STOP_TOO_FAR": 178,
+            "TREND_FILTER": 101
+          }
+        },
+        "XRPUSDT": {
+          "accepted_events": 11,
+          "breakout_candidates": 199,
+          "rejected_events": 188,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 33,
+            "OVEREXTENDED": 114,
+            "STOP_TOO_CLOSE": 1,
+            "STOP_TOO_FAR": 147,
+            "TREND_FILTER": 94
+          }
+        }
+      },
+      "horizon_returns_r": {
+        "18": {
+          "count": 148,
+          "mean_r": "0.03292988627540644926685551401",
+          "median_r": "-0.348208952042687813196868421",
+          "positive_rate": "0.3851351351351351351351351351"
+        },
+        "42": {
+          "count": 148,
+          "mean_r": "0.5208470978939617856959039609",
+          "median_r": "-0.1665612533625864381182924574",
+          "positive_rate": "0.4662162162162162162162162162"
+        },
+        "6": {
+          "count": 148,
+          "mean_r": "0.03776921878583930509763785784",
+          "median_r": "-0.01168387100647620236980157086",
+          "positive_rate": "0.4932432432432432432432432432"
+        },
+        "84": {
+          "count": 148,
+          "mean_r": "0.9921017159390275862526591804",
+          "median_r": "-0.03392111810284152546154805536",
+          "positive_rate": "0.4932432432432432432432432432"
+        }
+      },
+      "median_mae_r": "2.10811872324568276353926482",
+      "median_mfe_r": "2.060300682286211521216057354",
+      "rejected_events": 2702,
+      "rejection_counts": {
+        "INSUFFICIENT_EXPECTED_ROOM": 444,
+        "OVEREXTENDED": 1656,
+        "STOP_TOO_CLOSE": 14,
+        "STOP_TOO_FAR": 2040,
+        "TREND_FILTER": 1289
+      }
+    },
+    "SHORT": {
+      "accepted_events": 136,
+      "barrier_1r": {
+        "AMBIGUOUS": {
+          "count": 0,
+          "rate": "0"
+        },
+        "NEITHER": {
+          "count": 1,
+          "rate": "0.007352941176470588235294117647"
+        },
+        "STOP_FIRST": {
+          "count": 63,
+          "rate": "0.4632352941176470588235294118"
+        },
+        "TARGET_FIRST": {
+          "count": 72,
+          "rate": "0.5294117647058823529411764706"
+        }
+      },
+      "barrier_2r": {
+        "AMBIGUOUS": {
+          "count": 0,
+          "rate": "0"
+        },
+        "NEITHER": {
+          "count": 4,
+          "rate": "0.02941176470588235294117647059"
+        },
+        "STOP_FIRST": {
+          "count": 82,
+          "rate": "0.6029411764705882352941176471"
+        },
+        "TARGET_FIRST": {
+          "count": 50,
+          "rate": "0.3676470588235294117647058824"
+        }
+      },
+      "breakout_candidates": 1983,
+      "by_symbol": {
+        "ADAUSDT": {
+          "accepted_events": 20,
+          "breakout_candidates": 186,
+          "rejected_events": 166,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 15,
+            "OVEREXTENDED": 84,
+            "STOP_TOO_CLOSE": 1,
+            "STOP_TOO_FAR": 116,
+            "TREND_FILTER": 80
+          }
+        },
+        "AVAXUSDT": {
+          "accepted_events": 6,
+          "breakout_candidates": 208,
+          "rejected_events": 202,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 24,
+            "OVEREXTENDED": 107,
+            "STOP_TOO_FAR": 140,
+            "TREND_FILTER": 78
+          }
+        },
+        "BCHUSDT": {
+          "accepted_events": 6,
+          "breakout_candidates": 149,
+          "rejected_events": 143,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 16,
+            "OVEREXTENDED": 68,
+            "STOP_TOO_CLOSE": 1,
+            "STOP_TOO_FAR": 93,
+            "TREND_FILTER": 75
+          }
+        },
+        "BNBUSDT": {
+          "accepted_events": 5,
+          "breakout_candidates": 131,
+          "rejected_events": 126,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 6,
+            "OVEREXTENDED": 68,
+            "STOP_TOO_FAR": 92,
+            "TREND_FILTER": 80
+          }
+        },
+        "BTCUSDT": {
+          "accepted_events": 6,
+          "breakout_candidates": 160,
+          "rejected_events": 154,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 20,
+            "OVEREXTENDED": 86,
+            "STOP_TOO_FAR": 120,
+            "TREND_FILTER": 88
+          }
+        },
+        "DOGEUSDT": {
+          "accepted_events": 12,
+          "breakout_candidates": 163,
+          "rejected_events": 151,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 18,
+            "OVEREXTENDED": 92,
+            "STOP_TOO_FAR": 112,
+            "TREND_FILTER": 64
+          }
+        },
+        "DOTUSDT": {
+          "accepted_events": 16,
+          "breakout_candidates": 178,
+          "rejected_events": 162,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 21,
+            "OVEREXTENDED": 87,
+            "STOP_TOO_CLOSE": 1,
+            "STOP_TOO_FAR": 109,
+            "TREND_FILTER": 62
+          }
+        },
+        "ETHUSDT": {
+          "accepted_events": 6,
+          "breakout_candidates": 147,
+          "rejected_events": 141,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 22,
+            "OVEREXTENDED": 91,
+            "STOP_TOO_FAR": 111,
+            "TREND_FILTER": 68
+          }
+        },
+        "LINKUSDT": {
+          "accepted_events": 19,
+          "breakout_candidates": 189,
+          "rejected_events": 170,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 19,
+            "OVEREXTENDED": 93,
+            "STOP_TOO_CLOSE": 1,
+            "STOP_TOO_FAR": 127,
+            "TREND_FILTER": 77
+          }
+        },
+        "LTCUSDT": {
+          "accepted_events": 12,
+          "breakout_candidates": 133,
+          "rejected_events": 121,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 17,
+            "OVEREXTENDED": 62,
+            "STOP_TOO_FAR": 93,
+            "TREND_FILTER": 63
+          }
+        },
+        "SOLUSDT": {
+          "accepted_events": 14,
+          "breakout_candidates": 187,
+          "rejected_events": 173,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 23,
+            "OVEREXTENDED": 87,
+            "STOP_TOO_FAR": 125,
+            "TREND_FILTER": 99
+          }
+        },
+        "XRPUSDT": {
+          "accepted_events": 14,
+          "breakout_candidates": 152,
+          "rejected_events": 138,
+          "rejection_counts": {
+            "INSUFFICIENT_EXPECTED_ROOM": 12,
+            "OVEREXTENDED": 72,
+            "STOP_TOO_FAR": 106,
+            "TREND_FILTER": 70
+          }
+        }
+      },
+      "horizon_returns_r": {
+        "18": {
+          "count": 136,
+          "mean_r": "0.09201606316272558051916434735",
+          "median_r": "0.0631345232061863669048171459",
+          "positive_rate": "0.5147058823529411764705882353"
+        },
+        "42": {
+          "count": 136,
+          "mean_r": "-0.1019619393129875139726238993",
+          "median_r": "-0.232263203757894757527856207",
+          "positive_rate": "0.4264705882352941176470588235"
+        },
+        "6": {
+          "count": 136,
+          "mean_r": "0.005002808580161662121277864899",
+          "median_r": "-0.007363579974031322590833353325",
+          "positive_rate": "0.5"
+        },
+        "84": {
+          "count": 136,
+          "mean_r": "-0.2150506092977325798381217412",
+          "median_r": "-0.275212787202157294039723471",
+          "positive_rate": "0.4485294117647058823529411765"
+        }
+      },
+      "median_mae_r": "2.0780355332361635577169618",
+      "median_mfe_r": "1.654612630040232560773535199",
+      "rejected_events": 1847,
+      "rejection_counts": {
+        "INSUFFICIENT_EXPECTED_ROOM": 213,
+        "OVEREXTENDED": 997,
+        "STOP_TOO_CLOSE": 4,
+        "STOP_TOO_FAR": 1344,
+        "TREND_FILTER": 904
+      }
+    }
+  },
+  "notes": {
+    "costs_included": false,
+    "overlapping_events_suppressed": false,
+    "scope": "IN_SAMPLE_ONLY"
+  },
+  "schema_version": "stage1.breakout.v1"
+}

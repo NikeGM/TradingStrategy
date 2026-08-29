@@ -9,6 +9,10 @@ from trading_strategy.market_data.validator import (
     ValidationReport,
     format_symbol_validation,
 )
+from trading_strategy.research.domain import DataPartition, ResearchDataError
+from trading_strategy.research.reports import ArtifactPaths
+from trading_strategy.research.service import BreakoutStudyRun
+from trading_strategy.research.study import BreakoutStudyResult
 
 
 def _sync_report(*, success: bool = True) -> SyncReport:
@@ -137,3 +141,94 @@ def test_argparse_usage_error_is_two() -> None:
         cli.main(["market-data"])
 
     assert exc_info.value.code == 2
+
+
+def _research_run(output_dir) -> BreakoutStudyRun:
+    return BreakoutStudyRun(
+        result=BreakoutStudyResult(
+            symbols=("BTCUSDT",),
+            partitions=(
+                DataPartition(
+                    symbol="BTCUSDT",
+                    in_sample_count=700,
+                    in_sample_start=datetime(2025, 1, 1, tzinfo=UTC),
+                    in_sample_end=datetime(2025, 11, 30, 20, tzinfo=UTC),
+                    out_of_sample_count=100,
+                    out_of_sample_start=datetime(2025, 12, 1, tzinfo=UTC),
+                    out_of_sample_end=datetime(2025, 12, 17, 12, tzinfo=UTC),
+                    warmup_rows=540,
+                    horizon_excluded_rows=84,
+                    eligible_signal_rows=76,
+                ),
+            ),
+            long_events=(),
+            short_events=(),
+            rejections=(),
+        ),
+        artifacts=ArtifactPaths(output_dir=output_dir),
+    )
+
+
+def test_research_cli_selects_symbol_output_dir_and_does_not_construct_bybit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    selected: list[tuple[tuple[str, ...], object]] = []
+
+    def fake_research(_config, symbols, output_dir):
+        selected.append((tuple(symbols), output_dir))
+        return _research_run(output_dir)
+
+    class ForbiddenBybitClient:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pytest.fail("research CLI must not construct a Bybit client")
+
+    monkeypatch.setattr(cli, "run_breakout_research", fake_research)
+    monkeypatch.setattr(cli, "BybitPublicClient", ForbiddenBybitClient)
+    output_dir = tmp_path / "reports"
+
+    exit_code = cli.main(
+        [
+            "research",
+            "breakout-study",
+            "--symbol",
+            "BTCUSDT",
+            "--output-dir",
+            str(output_dir),
+        ]
+    )
+
+    assert exit_code == 0
+    assert selected == [(('BTCUSDT',), output_dir)]
+    output = capsys.readouterr().out
+    assert "OOS SEALED cutoff=2025-12-01T00:00:00+00:00" in output
+    assert "LONG candidates=0 accepted=0 rejected=0" in output
+    assert "performance=NOT_COMPUTED" in output
+
+
+def test_research_cli_returns_one_without_creating_reports_on_safe_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    output_dir = tmp_path / "reports"
+
+    def fail_research(_config, _symbols, _output_dir):
+        raise ResearchDataError("sealed research cannot run")
+
+    monkeypatch.setattr(cli, "run_breakout_research", fail_research)
+
+    assert (
+        cli.main(
+            [
+                "research",
+                "breakout-study",
+                "--output-dir",
+                str(output_dir),
+            ]
+        )
+        == 1
+    )
+    assert "sealed research cannot run" in caplog.text
+    assert not output_dir.exists()

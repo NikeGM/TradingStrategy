@@ -5,6 +5,7 @@ from __future__ import annotations
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -39,15 +40,45 @@ class MarketDataConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class BreakoutResearchConfig:
+    """Versioned parameters for the single Stage 1 breakout hypothesis."""
+
+    breakout_lookback_bars: int
+    ema_fast_period: int
+    ema_slow_period: int
+    atr_period: int
+    swing_left_bars: int
+    swing_right_bars: int
+    swing_search_bars: int
+    atr_buffer: Decimal
+    min_stop_atr: Decimal
+    max_stop_atr: Decimal
+    max_overextension_atr: Decimal
+    expected_reward_lookback_bars: int
+    min_expected_reward_r: Decimal
+    event_horizon_bars: int
+    horizon_bars: tuple[int, ...]
+    oos_start_utc: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchConfig:
+    """Versioned research settings."""
+
+    breakout: BreakoutResearchConfig
+
+
+@dataclass(frozen=True, slots=True)
 class StrategyConfig:
     """Validated versioned strategy configuration."""
 
     portfolio: PortfolioConfig
     market_data: MarketDataConfig
+    research: ResearchConfig
 
 
 def _required_table(document: Mapping[str, Any], field: str) -> Mapping[str, Any]:
-    value = document.get(field)
+    value = document.get(field.rsplit(".", 1)[-1])
     if not isinstance(value, dict):
         raise ConfigurationError(f"{field} must be a TOML table")
     return value
@@ -82,6 +113,52 @@ def _required_int(table: Mapping[str, Any], field: str) -> int:
     return value
 
 
+def _required_positive_int(table: Mapping[str, Any], field: str) -> int:
+    value = _required_int(table, field)
+    if value <= 0:
+        raise ConfigurationError(f"{field} must be positive")
+    return value
+
+
+def _required_int_array(table: Mapping[str, Any], field: str) -> tuple[int, ...]:
+    raw_value = table.get(field.rsplit(".", 1)[-1])
+    if not isinstance(raw_value, list) or not raw_value:
+        raise ConfigurationError(f"{field} must be a non-empty integer array")
+    values: list[int] = []
+    for index, value in enumerate(raw_value):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ConfigurationError(f"{field}[{index}] must be a positive integer")
+        values.append(value)
+    return tuple(values)
+
+
+def _required_utc_datetime(table: Mapping[str, Any], field: str) -> datetime:
+    raw_value = _required_string(table, field)
+    try:
+        value = datetime.fromisoformat(raw_value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ConfigurationError(f"{field} must be an ISO 8601 datetime") from exc
+    if value.tzinfo is None or value.utcoffset() != timedelta(0):
+        raise ConfigurationError(f"{field} must be a timezone-aware UTC datetime")
+    value = value.astimezone(UTC)
+    if (
+        value.hour % 4 != 0
+        or value.minute != 0
+        or value.second != 0
+        or value.microsecond != 0
+    ):
+        raise ConfigurationError(f"{field} must lie on the UTC 4H grid")
+    return value
+
+
+def _reject_unknown_fields(
+    table: Mapping[str, Any], allowed: set[str], field: str
+) -> None:
+    unknown = sorted(set(table) - allowed)
+    if unknown:
+        raise ConfigurationError(f"{field} contains unknown field: {unknown[0]}")
+
+
 def load_strategy_config(
     path: str | Path = DEFAULT_STRATEGY_CONFIG_PATH,
 ) -> StrategyConfig:
@@ -98,6 +175,31 @@ def load_strategy_config(
 
     portfolio_table = _required_table(document, "portfolio")
     market_data_table = _required_table(document, "market_data")
+    research_table = _required_table(document, "research")
+    breakout_table = _required_table(research_table, "research.breakout")
+    _reject_unknown_fields(research_table, {"breakout"}, "research")
+    _reject_unknown_fields(
+        breakout_table,
+        {
+            "atr_buffer",
+            "atr_period",
+            "breakout_lookback_bars",
+            "ema_fast_period",
+            "ema_slow_period",
+            "event_horizon_bars",
+            "expected_reward_lookback_bars",
+            "horizon_bars",
+            "max_overextension_atr",
+            "max_stop_atr",
+            "min_expected_reward_r",
+            "min_stop_atr",
+            "oos_start_utc",
+            "swing_left_bars",
+            "swing_right_bars",
+            "swing_search_bars",
+        },
+        "research.breakout",
+    )
 
     portfolio = PortfolioConfig(
         capital_usdt=_required_decimal(portfolio_table, "portfolio.capital_usdt"),
@@ -123,9 +225,9 @@ def load_strategy_config(
     if timeframe != "4H":
         raise ConfigurationError("market_data.timeframe must equal '4H'")
 
-    history_years = _required_int(market_data_table, "market_data.history_years")
-    if history_years <= 0:
-        raise ConfigurationError("market_data.history_years must be positive")
+    history_years = _required_positive_int(
+        market_data_table, "market_data.history_years"
+    )
 
     raw_universe = market_data_table.get("universe")
     if not isinstance(raw_universe, list) or not raw_universe:
@@ -141,6 +243,78 @@ def load_strategy_config(
     if len(set(universe)) != len(universe):
         raise ConfigurationError("market_data.universe must not contain duplicates")
 
+    breakout = BreakoutResearchConfig(
+        breakout_lookback_bars=_required_positive_int(
+            breakout_table, "research.breakout.breakout_lookback_bars"
+        ),
+        ema_fast_period=_required_positive_int(
+            breakout_table, "research.breakout.ema_fast_period"
+        ),
+        ema_slow_period=_required_positive_int(
+            breakout_table, "research.breakout.ema_slow_period"
+        ),
+        atr_period=_required_positive_int(
+            breakout_table, "research.breakout.atr_period"
+        ),
+        swing_left_bars=_required_positive_int(
+            breakout_table, "research.breakout.swing_left_bars"
+        ),
+        swing_right_bars=_required_positive_int(
+            breakout_table, "research.breakout.swing_right_bars"
+        ),
+        swing_search_bars=_required_positive_int(
+            breakout_table, "research.breakout.swing_search_bars"
+        ),
+        atr_buffer=_required_decimal(
+            breakout_table, "research.breakout.atr_buffer"
+        ),
+        min_stop_atr=_required_decimal(
+            breakout_table, "research.breakout.min_stop_atr"
+        ),
+        max_stop_atr=_required_decimal(
+            breakout_table, "research.breakout.max_stop_atr"
+        ),
+        max_overextension_atr=_required_decimal(
+            breakout_table, "research.breakout.max_overextension_atr"
+        ),
+        expected_reward_lookback_bars=_required_positive_int(
+            breakout_table, "research.breakout.expected_reward_lookback_bars"
+        ),
+        min_expected_reward_r=_required_decimal(
+            breakout_table, "research.breakout.min_expected_reward_r"
+        ),
+        event_horizon_bars=_required_positive_int(
+            breakout_table, "research.breakout.event_horizon_bars"
+        ),
+        horizon_bars=_required_int_array(
+            breakout_table, "research.breakout.horizon_bars"
+        ),
+        oos_start_utc=_required_utc_datetime(
+            breakout_table, "research.breakout.oos_start_utc"
+        ),
+    )
+    if breakout.ema_fast_period >= breakout.ema_slow_period:
+        raise ConfigurationError(
+            "research.breakout.ema_fast_period must be less than ema_slow_period"
+        )
+    if breakout.min_stop_atr >= breakout.max_stop_atr:
+        raise ConfigurationError(
+            "research.breakout.min_stop_atr must be less than max_stop_atr"
+        )
+    if any(
+        current >= following
+        for current, following in zip(
+            breakout.horizon_bars, breakout.horizon_bars[1:], strict=False
+        )
+    ):
+        raise ConfigurationError(
+            "research.breakout.horizon_bars must be strictly increasing"
+        )
+    if breakout.horizon_bars[-1] != breakout.event_horizon_bars:
+        raise ConfigurationError(
+            "research.breakout maximum horizon must equal event_horizon_bars"
+        )
+
     return StrategyConfig(
         portfolio=portfolio,
         market_data=MarketDataConfig(
@@ -150,4 +324,5 @@ def load_strategy_config(
             history_years=history_years,
             universe=tuple(universe),
         ),
+        research=ResearchConfig(breakout=breakout),
     )
